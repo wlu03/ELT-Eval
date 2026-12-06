@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -305,6 +306,7 @@ class AdapterTests(unittest.TestCase):
         logs = self.out / "logs"
         logs.mkdir()
         project_instructions = "NATIVE PROJECT POLICY\n" + "Keep this rule.\n" * 1000 + "POLICY END"
+        options = runner.AgentOptions(agent="swe", max_turns=30, max_tokens=2048)
         returned = SimpleNamespace(
             results=[SimpleNamespace(failure_mode=FailureMode.NONE)],
             model_dump=lambda **kwargs: {"results": [{"is_resolved": False}]},
@@ -319,20 +321,29 @@ class AdapterTests(unittest.TestCase):
 
             def run(inner):
                 agent = inner.factory.get_agent()
-                result = agent.perform_task("Native ADE prompt", SimpleNamespace(
+                session = SimpleNamespace(
                     container=SimpleNamespace(name="prepared-by-ade")
-                ), logging_dir=logs)
+                )
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    result = executor.submit(
+                        agent.perform_task, "Native ADE prompt", session, logging_dir=logs,
+                    ).result()
                 self.assertEqual(result.input_tokens, 10)
                 return returned
 
-        with patch.object(ade_bench, "REPO", repo), \
+        def configured_agent(*args, **kwargs):
+            self.assertEqual(runner.current_options(), options)
+            return {
+                "finished": True, "model": "model", "num_turns": 2,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+
+        with runner.agent_options(options), patch.object(ade_bench, "REPO", repo), \
                 patch.object(ade_bench, "tasks", return_value=["airbnb001"]), \
                 patch.object(ade_bench, "agent_defaults", return_value=SimpleNamespace(model="model", max_turns=100)), \
                 patch.object(ade_bench, "command", return_value=completed(project_instructions)), \
-                patch.object(ade_bench, "run_agent", return_value={
-                    "finished": True, "model": "model", "num_turns": 2,
-                    "usage": {"input_tokens": 10, "output_tokens": 5},
-                }) as run_agent, patch("ade_bench.harness.Harness", Harness):
+                patch.object(ade_bench, "run_agent", side_effect=configured_agent) as run_agent, \
+                patch("ade_bench.harness.Harness", Harness):
             result = ade_bench.run("airbnb001", self.out, None, "duckdb")
         self.assertEqual(run_agent.call_args.kwargs["timeout"], 12)
         self.assertIn(project_instructions, run_agent.call_args.kwargs["extra_instructions"])

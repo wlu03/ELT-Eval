@@ -6,7 +6,7 @@ from contextlib import chdir
 
 import yaml
 
-from runner import SOURCE, agent_defaults, command, require, run_agent
+from runner import SOURCE, agent_defaults, agent_options, command, current_options, require, run_agent
 
 REPO = SOURCE / "ade-bench"
 
@@ -35,6 +35,7 @@ def run(task_id, output, model, db):
     from ade_bench.utils.timeout_manager import TimeoutManager
 
     task = yaml.safe_load((REPO / "tasks" / task_id / "task.yaml").read_text())
+    options = current_options()
     defaults = agent_defaults()
     model = model or defaults.model
     timeouts = TimeoutManager.get_default_timeouts()
@@ -53,10 +54,12 @@ def run(task_id, output, model, db):
                 "docker", "exec", session.container.name, "bash", "-c",
                 "if [ -f /app/AGENTS.md ]; then cat /app/AGENTS.md; fi", timeout=30,
             ).stdout
-            result = run_agent(session.container.name, task_prompt, "/app", logs,
-                               model, timeout=agent_timeout,
-                               extra_instructions=("Project instructions (/app/AGENTS.md):\n" + config
-                                                   if config else ""))
+            # ADE invokes this hook in a worker thread, where context variables start fresh.
+            with agent_options(options):
+                result = run_agent(session.container.name, task_prompt, "/app", logs,
+                                   model, timeout=agent_timeout,
+                                   extra_instructions=("Project instructions (/app/AGENTS.md):\n" + config
+                                                       if config else ""))
             command("docker", "cp", f"{session.container.name}:/app", logs / "submission",
                     timeout=max(1, timeouts.cleanup - 1))
             usage = result["usage"] or {}

@@ -10,15 +10,52 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 from uuid import uuid4
 
+from tinker_backend import FORMAT_ERROR_TOOL, model_endpoint, tinker_model
+
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "source"
 RUNTIME_IMAGE = "elt-eval-duckdb"
 _AGENT_LOCK = threading.Lock()
+AGENTS = {
+    "codex": "ELT-Bench/agents/codex_agent/run.py",
+    "swe": "ELT-Bench/agents/SWE-agent/config/elt_fc.yaml",
+    "claude": "ELT-Bench/agents/claude_agent/run.py",
+    "openhands": "ELT-Bench/agents/openhands/run.py",
+}
+
+
+@dataclass(frozen=True)
+class AgentOptions:
+    agent: str = "codex"
+    max_turns: int | None = None
+    max_tokens: int = 4096
+
+
+_OPTIONS = ContextVar("elt_eval_agent_options", default=AgentOptions())
+
+
+@contextmanager
+def agent_options(options):
+    token = _OPTIONS.set(options)
+    try:
+        yield
+    finally:
+        _OPTIONS.reset(token)
+
+
+def current_agent():
+    return _OPTIONS.get().agent
+
+
+def current_options():
+    return _OPTIONS.get()
 
 
 def write_json(path, value):
@@ -109,9 +146,9 @@ def container(image, workdir, mounts=(), env=None, limits=()):
 
 
 @cache
-def elt_runner():
-    path = require(SOURCE / "ELT-Bench/agents/codex_agent/run.py")
-    spec = importlib.util.spec_from_file_location("elt_eval_codex", path)
+def elt_runner(agent="codex"):
+    path = require(SOURCE / AGENTS[agent])
+    spec = importlib.util.spec_from_file_location(f"elt_eval_{agent}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     # Keep per-attempt traces in runs/, not a second transcript in source/.
@@ -124,20 +161,150 @@ def elt_runner():
 
 def agent_defaults():
     with patch.object(sys, "argv", ["elt-agent"]):
-        return elt_runner().parse_args()
+        defaults = elt_runner().parse_args()
+    if _OPTIONS.get().max_turns is not None:
+        defaults.max_turns = _OPTIONS.get().max_turns
+    return defaults
+
+
+def limit_shell_output(executor):
+    """Keep bulky command output from exhausting the sampling context."""
+    async def execute(request):
+        result = await executor(request)
+        max_chars = max(1, min(12000, result.max_output_length or 12000))
+        limit = max(1, max_chars // max(1, 2 * len(result.output)))
+
+        def clipped(value):
+            if len(value) <= limit:
+                return value
+            head = limit // 2
+            return value[:head] + "\n[Shell output truncated]\n" + value[-(limit - head):]
+
+        for item in result.output:
+            item.stdout = clipped(item.stdout)
+            item.stderr = clipped(item.stderr)
+        return result
+
+    return execute
+
+
+def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
+    """Drive the upstream SDK and recorder with tools bound to a task runtime."""
+    if current_agent() != "codex":
+        raise ValueError("This task runtime requires the codex agent")
+    module = elt_runner()
+    defaults = agent_defaults()
+    model = model or defaults.model
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "prompt.txt").write_text(prompt)
+    (output / "system_prompt.txt").write_text(system)
+
+    class StructuredRecorder(module.TrajectoryRecorder):
+        @staticmethod
+        def _safe_dump(value):
+            if isinstance(value, (dict, list, str, int, float, bool)) or value is None:
+                return value
+            return module.TrajectoryRecorder._safe_dump(value)
+
+    async def execute():
+        recorder = StructuredRecorder()
+        result = None
+        client = None
+        resolved = model
+        async with model_endpoint(model, output, turns=defaults.max_turns,
+                                  max_tokens=_OPTIONS.get().max_tokens) as endpoint:
+            selected_model = model
+            run_options = {}
+            tools_for_run = tools
+            if endpoint is not None:
+                from agents import OpenAIResponsesModel, RunConfig, function_tool
+                from openai import AsyncOpenAI
+
+                resolved = endpoint["model"]
+                client = AsyncOpenAI(base_url=endpoint["url"], api_key=endpoint["token"],
+                                     max_retries=0, timeout=timeout)
+                selected_model = OpenAIResponsesModel(resolved, client)
+                run_options["run_config"] = RunConfig(tracing_disabled=True)
+                if any(isinstance(tool, (module.ShellTool, module.ApplyPatchTool)) for tool in tools):
+                    def report_format_error(message: str) -> str:
+                        return message
+
+                    recovery = function_tool(report_format_error, name_override=FORMAT_ERROR_TOOL,
+                                             description_override="Reports a tool-format error without executing a command.")
+                    tools_for_run = [*tools, recovery]
+            try:
+                async with asyncio.timeout(timeout):
+                    agent = module.Agent(
+                        name="elt-bench-agent", model=selected_model,
+                        model_settings=module.ModelSettings(), instructions=system, tools=tools_for_run,
+                    )
+                    result = module.Runner.run_streamed(
+                        agent, input=prompt, max_turns=defaults.max_turns, **run_options,
+                    )
+                    async for event in result.stream_events():
+                        if event.type == "run_item_stream_event":
+                            recorder.record_run_item(event.item)
+            except Exception as exc:
+                recorder.record_error(exc)
+            finally:
+                if result is not None:
+                    with suppress(Exception):
+                        recorder.finalize_usage(result)
+                    if not recorder.final_text:
+                        recorder.final_text = str(getattr(result, "final_output", "") or "")
+                if client is not None:
+                    await client.close()
+        record = {
+            "model": resolved, "agent": "codex", "finished": not recorder.is_error,
+            "num_turns": recorder.num_turns, "usage": recorder.usage,
+            "result": recorder.final_text, "trajectory": recorder.turns,
+        }
+        write_json(output / "agent.json", record)
+        return record
+
+    return asyncio.run(execute())
 
 
 def run_agent(container_name, prompt, workdir, output, model=None,
               timeout=4000, protected=(), writable_roots=None, extra_instructions=""):
     """Use ELT's model loop/tools inside an already initialized container."""
-    module = elt_runner()
     output = Path(output)
-    output.mkdir(parents=True, exist_ok=True)
-    defaults = agent_defaults()
-    model = model or defaults.model
     roots = tuple(PurePosixPath(p) for p in (writable_roots or (workdir,)))
     protected = tuple(PurePosixPath(p) for p in protected)
-    (output / "prompt.txt").write_text(prompt)
+    agent = current_agent()
+    if agent == "swe":
+        from swe_backend import run_swe
+
+        return run_swe(container_name, prompt, workdir, output, model or agent_defaults().model,
+                       timeout=timeout, protected=protected, roots=roots,
+                       extra_instructions=extra_instructions, options=_OPTIONS.get())
+
+    if agent in {"claude", "openhands"}:
+        from sdk_backend import run_sdk_tools
+
+        def container_bash(command_text: str, timeout_seconds: int = 120) -> str:
+            """Run a Bash command in the benchmark container and return its output."""
+            result = command("docker", "exec", "-w", workdir, container_name, "bash", "-lc",
+                             command_text, timeout=min(600, max(1, timeout_seconds)), check=False)
+            body = f"Exit Code: {result.returncode}\n{result.stdout}{result.stderr}"
+            if len(body) > 12000:
+                body = body[:6000] + "\n[Shell output truncated]\n" + body[-6000:]
+            return body
+
+        system = (
+            f"You are a data engineer. Use container_bash for inspection, edits, and verification "
+            f"inside the benchmark container. Each command starts in {workdir}. "
+            f"Keep edits under {', '.join(map(str, roots))}. Follow the native task instructions."
+        )
+        if protected:
+            system += "\nProtected paths: " + ", ".join(map(str, protected))
+        if extra_instructions:
+            system += "\n\n" + extra_instructions
+        return run_sdk_tools(agent, prompt, system, output, model, [container_bash],
+                             options=_OPTIONS.get(), timeout=timeout)
+
+    module = elt_runner()
 
     def validate_path(path):
         if not PurePosixPath(path).is_absolute():
@@ -153,60 +320,42 @@ def run_agent(container_name, prompt, workdir, output, model=None,
             return f"Task-protected path: {path}"
         return None
 
-    async def execute():
-        recorder = module.TrajectoryRecorder()
-        result = None
-        system = (
-            "You are a data engineer skilled in databases, SQL, and building ELT pipelines.\n"
-            f"Your working directory is {workdir}. Your shell and apply_patch tools "
-            "execute inside this task's container.\n"
-            f"Permitted file-edit roots: {', '.join(map(str, roots))}.\n"
-            "Follow the original task instructions and restrictions. Use shell for "
-            "inspection and execution and apply_patch for file edits.\n"
-            "Use absolute paths with apply_patch. Read applicable AGENTS.md and "
-            "other project instruction files before editing.\n"
-            "First, briefly state what you are going to do next. Then issue the tool "
-            "call and wait for its result before continuing."
+    system = (
+        "You are a data engineer skilled in databases, SQL, and building ELT pipelines.\n"
+        f"Your working directory is {workdir}. Your shell and apply_patch tools "
+        "execute inside this task's container.\n"
+        f"Permitted file-edit roots: {', '.join(map(str, roots))}.\n"
+        "Follow the original task instructions and restrictions. Use shell for "
+        "inspection and execution and apply_patch for file edits.\n"
+        "Use absolute paths with apply_patch. Read applicable AGENTS.md and "
+        "other project instruction files before editing.\n"
+        "First, briefly state what you are going to do next. Then issue the tool "
+        "call and wait for its result before continuing."
+    )
+    if protected:
+        system += "\nDo not modify: " + ", ".join(map(str, protected))
+    if extra_instructions:
+        system += "\n\n" + extra_instructions
+
+    tinker = tinker_model(model)
+    if tinker:
+        system += (
+            "\n\nPass shell commands as a JSON array of command strings. "
+            "To create a file with apply_patch, pass a diff string with a + at the start of each line. "
+            "Use your tools to carry out and verify the work before reporting the result."
         )
-        if protected:
-            system += "\nDo not modify: " + ", ".join(map(str, protected))
-        if extra_instructions:
-            system += "\n\n" + extra_instructions
-        (output / "system_prompt.txt").write_text(system)
-        try:
-            async with asyncio.timeout(timeout):
-                agent = module.Agent(
-                    name="elt-bench-agent", model=model,
-                    model_settings=module.ModelSettings(),
-                    instructions=system, tools=module.build_tools(container_name),
-                )
-                result = module.Runner.run_streamed(
-                    agent, input=prompt, max_turns=defaults.max_turns,
-                )
-                async for event in result.stream_events():
-                    if event.type == "run_item_stream_event":
-                        recorder.record_run_item(event.item)
-        except Exception as exc:
-            recorder.record_error(exc)
-        finally:
-            if result is not None:
-                with suppress(Exception):
-                    recorder.finalize_usage(result)
-                if not recorder.final_text:
-                    recorder.final_text = str(getattr(result, "final_output", "") or "")
-        record = {
-            "model": model, "finished": not recorder.is_error,
-            "num_turns": recorder.num_turns, "usage": recorder.usage,
-            "result": recorder.final_text, "trajectory": recorder.turns,
-        }
-        write_json(output / "agent.json", record)
-        return record
 
     # The source module's tools resolve these globals at call time. Serialize
     # sessions and restore them afterward; never invoke its ELT setup/main().
     with _AGENT_LOCK, patch.object(module, "CONTAINER_WORKDIR", workdir), \
             patch.object(module, "_enforce_workspace", validate_path):
-        return asyncio.run(execute())
+        tools = module.build_tools(container_name)
+        if tinker:
+            for tool in tools:
+                if isinstance(tool, module.ShellTool):
+                    tool.executor = limit_shell_output(tool.executor)
+        return run_codex_tools(prompt, system, output, model, tools,
+                               timeout=timeout)
 
 
 def run_project(project, task_id, prompt, output, model, protected=(), extra_instructions=""):

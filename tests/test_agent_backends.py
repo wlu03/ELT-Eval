@@ -1,0 +1,106 @@
+"""Offline contracts for model selection and the native agent transport."""
+
+import asyncio
+import json
+import tempfile
+import unittest
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import runner
+from tinker_backend import (
+    FORMAT_ERROR_TOOL, INKLING_MINI, _sampling_reply, normalize_native_calls, tinker_model,
+    tinker_tokenizer_model,
+)
+
+
+class AgentBackendTests(unittest.TestCase):
+    def test_model_aliases(self):
+        self.assertEqual(tinker_model("inkling-mini"), INKLING_MINI)
+        self.assertEqual(tinker_model("smoke-qwen"), "Qwen/Qwen3.5-4B")
+        self.assertEqual(tinker_model("tinker:Qwen/Qwen3-8B"), "Qwen/Qwen3-8B")
+        self.assertIsNone(tinker_model("gpt-5-codex"))
+        with self.assertRaises(ValueError):
+            tinker_model("tinker:")
+
+    def test_mini_uses_the_h200k_tokenizer_with_released_cookbook(self):
+        self.assertEqual(tinker_tokenizer_model(INKLING_MINI), "thinkingmachines/Inkling-2-Small")
+        self.assertEqual(tinker_tokenizer_model("Qwen/Qwen3.5-4B"), "Qwen/Qwen3.5-4B")
+
+    def test_truncated_chat_sample_reports_length_without_parsing_a_partial_call(self):
+        request = SimpleNamespace(protocol="chat")
+        sample = SimpleNamespace(stop_reason="length", tokens=[1, 2, 3])
+
+        def complete(actual_request, message, input_tokens, output_tokens):
+            self.assertIs(actual_request, request)
+            self.assertEqual(message, {"role": "assistant", "content": ""})
+            self.assertEqual((input_tokens, output_tokens), (9, 3))
+            return {"choices": [{"finish_reason": "stop"}]}
+
+        reply = _sampling_reply(request, None, sample, 9, complete)
+        self.assertEqual(reply["choices"][0]["finish_reason"], "length")
+
+    def test_agent_options_are_attempt_scoped(self):
+        defaults = runner.agent_defaults().max_turns
+        with runner.agent_options(runner.AgentOptions("swe", 7)):
+            self.assertEqual(runner.current_agent(), "swe")
+            self.assertEqual(runner.agent_defaults().max_turns, 7)
+        self.assertEqual(runner.current_agent(), "codex")
+        self.assertEqual(runner.agent_defaults().max_turns, defaults)
+
+    def test_inkling_selection_uses_responses_sdk_without_sampling(self):
+        module = runner.elt_runner()
+
+        @asynccontextmanager
+        async def endpoint(model, output, *, turns, max_tokens):
+            self.assertEqual(tinker_model(model), INKLING_MINI)
+            self.assertEqual((turns, max_tokens), (3, 512))
+            yield {"url": "http://127.0.0.1:9123/v1", "token": "test-token", "model": INKLING_MINI}
+
+        class Stream:
+            final_output = "finished"
+
+            async def stream_events(self):
+                yield SimpleNamespace(type="run_item_stream_event", item=SimpleNamespace(
+                    type="tool_call_item", raw_item={"type": "shell_call", "call_id": "call-1",
+                                                         "action": {"commands": ["pwd"]}},
+                ))
+
+        with tempfile.TemporaryDirectory() as directory, \
+                runner.agent_options(runner.AgentOptions("codex", 3, 512)), \
+                patch.object(runner, "model_endpoint", endpoint), \
+                patch.object(module.Runner, "run_streamed", return_value=Stream()) as launch:
+            result = runner.run_codex_tools("Native prompt", "System", Path(directory), "inkling-mini", [])
+        model = launch.call_args.args[0].model
+        self.assertEqual(model.model, INKLING_MINI)
+        self.assertTrue(launch.call_args.kwargs["run_config"].tracing_disabled)
+        self.assertEqual(result["trajectory"][0]["raw"]["call_id"], "call-1")
+        self.assertTrue(result["finished"])
+
+    def test_long_shell_observation_preserves_outcome_and_small_output(self):
+        first = SimpleNamespace(stdout="a" * 15000, stderr="", outcome="exit-1")
+        second = SimpleNamespace(stdout="normal", stderr="fine", outcome="exit-0")
+
+        async def executor(request):
+            return SimpleNamespace(output=[first, second], max_output_length=1000)
+
+        asyncio.run(runner.limit_shell_output(executor)(None))
+        self.assertIn("truncated", first.stdout)
+        self.assertLess(len(first.stdout), 300)
+        self.assertEqual(first.outcome, "exit-1")
+        self.assertEqual((second.stdout, second.stderr), ("normal", "fine"))
+
+    def test_tinker_native_shell_recovers_json_array_without_rewriting_commands(self):
+        function = SimpleNamespace(name="shell", arguments=json.dumps({"commands": '["pwd", "ls"]'}))
+        normalize_native_calls(SimpleNamespace(native_tools={"shell"}),
+                               {"tool_calls": [SimpleNamespace(function=function)]})
+        self.assertEqual(json.loads(function.arguments), {"commands": ["pwd", "ls"]})
+
+    def test_malformed_shell_commands_get_feedback_without_running(self):
+        function = SimpleNamespace(name="shell", arguments=json.dumps({"commands": '["find . -name "*.csv""]'}))
+        request = SimpleNamespace(native_tools={"shell"}, tools=[{"name": FORMAT_ERROR_TOOL}])
+        normalize_native_calls(request, {"tool_calls": [SimpleNamespace(function=function)]})
+        self.assertEqual(function.name, FORMAT_ERROR_TOOL)
+        self.assertIn("Retry the tool call", json.loads(function.arguments)["message"])
