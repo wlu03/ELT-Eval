@@ -1,5 +1,9 @@
 # ELT-Eval
 
+The [offline checks](benchmarks/README.md) cover workspace isolation,
+agent startup, SWE tool installation, scripted episodes, checkpoints and
+token-for-token prompt replays.
+
 Run `bash setup.sh` to clone the ELT-Bench agent source and all external benchmark repositories into `source/`. Existing checkouts keep their current revision.
 
 
@@ -26,22 +30,46 @@ source/ELT-Bench/agents/SWE-agent/.venv/bin/pip install -e source/ELT-Bench/agen
 
 Set `ELT_EVAL_SWE_PYTHON` to reuse an existing interpreter with those dependencies.
 
+The first SWE launch may need package-index access on the host. To prepare
+the editor wheels in advance, use the Eval interpreter from the repository root.
+
+```bash
+.venv/bin/python -c 'import swe_tools; swe_tools._lint_wheels()'
+```
+
+The local cache is `.state/swe-wheels/`. Only a complete archive matching
+the expected SHA-256 is reused. A missing or damaged archive falls back to
+the package resolver. A different valid dependency set still works for
+that process and stays out of the persistent cache. Task data never enters
+the archive. See [offline SWE checks](benchmarks/README.md#swe-tool-setup-and-execution).
+
 Claude and OpenHands use the ELT-Bench SDKs with tools bound to the benchmark's
-own environment. Install their optional dependencies in the ELT-Eval environment.
+own environment. Install Claude's optional dependency in the ELT-Eval environment.
+OpenHands uses a separate Python 3.12+ environment because its provider stack
+requires an older OpenAI package than the Codex SDK uses.
 
 ```bash
 pip install claude-agent-sdk==0.2.152
-pip install openhands-sdk==1.19.1 openhands-tools==1.19.1 \
-  'authlib<2' agent-client-protocol==0.12.1
+python3.12 -m venv .venv-openhands
+.venv-openhands/bin/python -m pip install -r requirements-openhands.txt
 ```
 
-Their Docker tasks use `container_bash` for file inspection, edits, and commands.
+Their Docker tasks use `container_bash` for file inspection, edits and commands.
+Claude sees the MCP-qualified name `mcp__elt__container_bash`.
 Set `ELT_EVAL_CLAUDE_CLI` to select a Claude Code executable. The SDK's bundled
-CLI is used by default. OpenHands requires Python 3.12 or later.
+CLI is used by default. `run.py --agent openhands` selects `.venv-openhands`
+when it exists.
 
 ### Tinker inference
 
 All four agent loops can use ELT-Environment's provider bridge. Keep an ELT-Environment checkout beside ELT-Eval, or set `ELT_ENVIRONMENT_ROOT` to its path. Set `TINKER_API_KEY` and, if needed, `TINKER_PROJECT_ID` in the environment or ELT-Eval's `.env`. The bridge can also read these values from the ELT-Environment checkout's `.env`.
+
+Use a trusted checkout. For supported Mini versions the bridge reuses
+unchanged prompt tokens within an attempt. Tinker SWE runs can also use the
+checkout's atomic checkpoint writer. Eval checks the installed SWE save
+method first and keeps the native writer on an unknown revision. Each
+step still publishes a complete `.traj` file. Neither optimization changes
+the model request budget.
 
 Install the model gateway dependencies into a directory used by ELT-Environment's Python. Reuse an existing directory with the same versions when available.
 
@@ -116,6 +144,20 @@ BIRD_CRITIC_PG_GOLD=/path/to/official-pg530.jsonl python run.py --benchmark bird
 
 ## Adapters and agent connection
 
+For container tasks the four clients share the same project rules, edit
+boundaries and instruction to verify their work. Their command, edit and
+finish protocols differ. The adapter passes through each benchmark's own
+task wording and restrictions. The Spider2-V desktop uses its own guest
+tools. Keep this operator guide, evaluation logs and reference results out
+of the agent's workspace.
+
+For a comparison, hold the native task revision, selected persona, limits,
+backend, model and retry policy fixed. Record any differences in available
+tools. Compare `prompt.txt` and `system_prompt.txt` together. The
+[offline startup check](benchmarks/README.md#agent-startup) pins both
+texts on a public Spider example. A failed or incomplete run still belongs
+in the count of attempted tasks.
+
 `run.py` handles the CLI, task selection, and result files. `runner.py` imports `source/ELT-Bench/agents/codex_agent/run.py` and reuses its `Agent`, streaming reasoning loop, shell tool, patch editor, defaults, and trajectory recorder. It supplies the native prompt and configurable working directory instead of invoking ELT's `main()`, Airbyte setup, new-project instructions, or warehouse reset. These changes happen at runtime; no upstream source patch is required after recloning.
 
 Native instructions can live in more than the task description. Spider's JSONL sentence is rendered through its entire `DBT_SYSTEM` template, including its action descriptions, YAML-edit restrictions, `dbt run` requirement, verification, and database-submission rules. A separate system instruction maps the native action protocol onto ELT's tools. DAComp uses its native prompt builder, data-eng-bench passes the complete `instruction.md`, and ADE supplies both its selected prompt and the `AGENTS.md` installed by its harness. Project files remain available for inspection. The exact delivered task and system instructions are saved as `prompt.txt` and `system_prompt.txt` for each attempt.
@@ -138,7 +180,11 @@ ELT_EVAL_DATACLAW_TESTS=1 python -m unittest discover -s tests -p test_dataclaw_
 ELT_EVAL_DAB_TESTS=1 python -m unittest discover -s tests -p test_dab.py -v
 ```
 
-The opt-in suites exercise native verifiers on reproducible positive and negative submissions. Use a single `run.py --task` with a smoke model to check the full path from agent tools through grading. The original ELT-Bench suite runs through [ELT-Environment's benchmark replay](../ELT-Environment/README.md#inkling-2-small-on-elt-bench).
+The opt-in suites exercise native verifiers on reproducible positive and
+negative submissions. Use the [four-client startup test](benchmarks/README.md#agent-startup)
+for a local check without inference. A full run with `run.py --task` also
+needs a model and the native grader. The original ELT-Bench suite runs
+through [ELT-Environment's benchmark replay](https://github.com/wlu03/ELT-Environment/blob/perf/agent-startup-and-replay/README.md#inkling-on-elt-bench).
 
 DAComp grades against its published DuckDB snapshots. The reference SQL for `dacomp-de-evol-001` uses `CURRENT_DATE` and `CURRENT_TIMESTAMP`. On 2026-12-01, the stock evaluator and the adapter both scored a rebuild of the published solution 5.9/100 against the 2025-11-11 snapshot.
 

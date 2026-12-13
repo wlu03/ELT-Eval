@@ -1,0 +1,40 @@
+{
+  "benchmark": "eval_swe_episode",
+  "original_commit": "c485a2e715bbb2557babb80b4500bd7d8baee1a4",
+  "runs": 3,
+  "identity": {
+    "turns": 100,
+    "total": 308945,
+    "status": "submitted",
+    "outcome_sha256": "6974785fe5112c0cf13b57b3760b744f17ef6889099124c5cf7e35e1450b2149",
+    "editor_sha256": "c96decb9f1dd0af4a55d192ce0dfda03a1c3e2a92b667d029abf07d95eea2901"
+  },
+  "variants": {
+    "original": {
+      "agent_sha256": "9d7d5c77437ad044b4fbe0c26af7a67ba341cbaf2fc8c9fa3a355b6570c0577e",
+      "input_tokens": 265181.0
+    },
+    "warm": {
+      "agent_sha256": "fe2fc4290270783e8341be27cb07a5457849793126c865967bb7aa4f870c8814",
+      "input_tokens": 264681.0
+    }
+  },
+  "original": {
+    "retained_bytes": 4328169,
+    "wall_s": 50.50767458300106,
+    "host_cpu_s": 13.190851,
+    "container_cpu_s": 5.650157999999999,
+    "container_peak_bytes": 59101184,
+    "first_request_s": 6.481227332958952,
+    "after_first_s": 43.553872624994256
+  },
+  "warm": {
+    "retained_bytes": 2559269,
+    "wall_s": 7.3193006250076,
+    "host_cpu_s": 3.7559369999999994,
+    "container_cpu_s": 3.0293579999999998,
+    "container_peak_bytes": 59052032,
+    "first_request_s": 3.5964679169701412,
+    "after_first_s": 3.7668652499560267
+  }
+}
