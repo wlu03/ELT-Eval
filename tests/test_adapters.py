@@ -302,7 +302,10 @@ class AdapterTests(unittest.TestCase):
         from ade_bench.harness_models import FailureMode
         repo = self.root / "ade"
         (repo / "tasks/airbnb001").mkdir(parents=True)
-        (repo / "tasks/airbnb001/task.yaml").write_text("max_agent_timeout_sec: 12\n")
+        (repo / "tasks/airbnb001/task.yaml").write_text(
+            "status: ready\nvariants: [{db_type: duckdb, project_type: dbt}]\n"
+            "prompts: [{key: base}]\nmax_agent_timeout_sec: 12\n"
+        )
         logs = self.out / "logs"
         logs.mkdir()
         project_instructions = "NATIVE PROJECT POLICY\n" + "Keep this rule.\n" * 1000 + "POLICY END"
@@ -339,7 +342,6 @@ class AdapterTests(unittest.TestCase):
             }
 
         with runner.agent_options(options), patch.object(ade_bench, "REPO", repo), \
-                patch.object(ade_bench, "tasks", return_value=["airbnb001"]), \
                 patch.object(ade_bench, "agent_defaults", return_value=SimpleNamespace(model="model", max_turns=100)), \
                 patch.object(ade_bench, "command", return_value=completed(project_instructions)), \
                 patch.object(ade_bench, "run_agent", side_effect=configured_agent) as run_agent, \

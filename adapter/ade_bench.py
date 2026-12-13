@@ -3,29 +3,44 @@
 import sys
 import time
 from contextlib import chdir
+from pathlib import Path
 
 import yaml
 
-from runner import SOURCE, agent_defaults, agent_options, command, current_options, require, run_agent
+from runner import SOURCE, agent_defaults, agent_options, command, current_options, require, run_agent, within
 
 REPO = SOURCE / "ade-bench"
 
 
+def _supported(path, db):
+    task = yaml.load(path.read_text(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    supported = any(v["db_type"] == db and v["project_type"] == "dbt"
+                    for v in task.get("variants", []))
+    base = any(p["key"] == "base" for p in task.get("prompts", []))
+    if task.get("status") == "ready" and supported and base:
+        return task
+    return None
+
+
 def tasks(db):
-    selected = []
-    for path in require(REPO / "tasks").glob("*/task.yaml"):
-        task = yaml.safe_load(path.read_text())
-        supported = any(v["db_type"] == db and v["project_type"] == "dbt"
-                        for v in task.get("variants", []))
-        base = any(p["key"] == "base" for p in task.get("prompts", []))
-        if task.get("status") == "ready" and supported and base:
-            selected.append(path.parent.name)
-    return sorted(selected)
+    return sorted(path.parent.name for path in require(REPO / "tasks").glob("*/task.yaml")
+                  if _supported(path, db) is not None)
+
+
+def _selected_task(task_id, db):
+    # Listing already inspected the roster. Revalidate just this task before
+    # starting the native harness, including when called outside run.py.
+    if task_id and Path(task_id).name == task_id and task_id != "..":
+        path = within(REPO / "tasks", Path(task_id) / "task.yaml")
+        if path.is_file():
+            task = _supported(path, db)
+            if task is not None:
+                return task
+    raise ValueError(f"Unsupported ADE task/backend: {task_id}/{db}")
 
 
 def run(task_id, output, model, db):
-    if task_id not in tasks(db):
-        raise ValueError(f"Unsupported ADE task/backend: {task_id}/{db}")
+    task = _selected_task(task_id, db)
     sys.path.insert(0, str(REPO))
     from ade_bench.agents.agent_factory import AgentFactory
     from ade_bench.agents.agent_name import AgentName
@@ -34,7 +49,6 @@ def run(task_id, output, model, db):
     from ade_bench.harness_models import FailureMode
     from ade_bench.utils.timeout_manager import TimeoutManager
 
-    task = yaml.safe_load((REPO / "tasks" / task_id / "task.yaml").read_text())
     options = current_options()
     defaults = agent_defaults()
     model = model or defaults.model

@@ -5,7 +5,6 @@ import asyncio
 import importlib.util
 import json
 import logging
-import shutil
 import subprocess
 import sys
 import threading
@@ -18,6 +17,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from tinker_backend import FORMAT_ERROR_TOOL, model_endpoint, tinker_model
+from workspaces import copy_workspace
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "source"
@@ -361,7 +361,7 @@ def run_agent(container_name, prompt, workdir, output, model=None,
 def run_project(project, task_id, prompt, output, model, protected=(), extra_instructions=""):
     build_runtime()
     workspace = output / "submission" / task_id
-    shutil.copytree(require(project), workspace)  # Never merge with an old attempt.
+    copy_workspace(require(project), workspace)
     mounts = [(workspace, "/workspace", False)]
     for relative in protected:
         mounts.append((require(within(project, relative)), f"/workspace/{relative}", True))

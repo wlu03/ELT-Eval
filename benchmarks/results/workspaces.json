@@ -1,0 +1,151 @@
+{
+  "benchmark": "workspace_copy",
+  "aggregation": "sum of per-directory medians",
+  "directories": 4,
+  "exercise_write": true,
+  "runs": 5,
+  "metrics": {
+    "files": {
+      "before": 424,
+      "after": 424,
+      "factor": 1.0,
+      "reduction_pct": 0.0
+    },
+    "wall_s": {
+      "before": 0.27732695906888694,
+      "after": 0.005853542010299861,
+      "factor": 47.37763196726083,
+      "reduction_pct": 97.88929932021291
+    },
+    "cpu_s": {
+      "before": 0.2684529999999995,
+      "after": 0.005852000000000135,
+      "factor": 45.87371838687514,
+      "reduction_pct": 97.82010258778999
+    },
+    "logical_bytes": {
+      "before": 1433073869,
+      "after": 1433073869,
+      "factor": 1.0,
+      "reduction_pct": 0.0
+    },
+    "private_bytes": {
+      "before": 1434415104,
+      "after": 0,
+      "factor": null,
+      "reduction_pct": 100.0
+    },
+    "after_write_private_bytes": {
+      "before": 1467969536,
+      "after": 35790848,
+      "factor": 41.015220874341956,
+      "reduction_pct": 97.56188073919267
+    }
+  },
+  "observations": [
+    {
+      "directory": "source/Spider2/spider2-dbt/examples/airbnb001",
+      "sha256": "c1e6756422273d5329846964e48162d6f56d6d0dc9a803130f135c5bd8a38505",
+      "mode": "copytree",
+      "runs": 5,
+      "wall_s": 0.07305500004440546,
+      "cpu_s": 0.06987500000000002,
+      "cloned_bytes": 0,
+      "files": 301,
+      "private_bytes": 111198208,
+      "after_write_private_bytes": 127975424,
+      "logical_bytes": 110172217
+    },
+    {
+      "directory": "source/Spider2/spider2-dbt/examples/airbnb001",
+      "sha256": "c1e6756422273d5329846964e48162d6f56d6d0dc9a803130f135c5bd8a38505",
+      "mode": "copy_workspace",
+      "runs": 5,
+      "wall_s": 0.0036970420042052865,
+      "cpu_s": 0.003697000000000006,
+      "cloned_bytes": 110172217,
+      "files": 301,
+      "private_bytes": 0,
+      "after_write_private_bytes": 17068032,
+      "logical_bytes": 110172217
+    },
+    {
+      "directory": "source/Spider2/spider2-dbt/evaluation_suite/gold/airbnb001",
+      "sha256": "2e62eed5ff7d844f832d1d6b53519055e15a447e3aa7ca33b90dad6597ef2beb",
+      "mode": "copytree",
+      "runs": 5,
+      "wall_s": 0.04661391698755324,
+      "cpu_s": 0.04503699999999977,
+      "cloned_bytes": 0,
+      "files": 1,
+      "private_bytes": 333721600,
+      "after_write_private_bytes": 350498816,
+      "logical_bytes": 333721600
+    },
+    {
+      "directory": "source/Spider2/spider2-dbt/evaluation_suite/gold/airbnb001",
+      "sha256": "2e62eed5ff7d844f832d1d6b53519055e15a447e3aa7ca33b90dad6597ef2beb",
+      "mode": "copy_workspace",
+      "runs": 5,
+      "wall_s": 0.00028675002977252007,
+      "cpu_s": 0.00028700000000014825,
+      "cloned_bytes": 333721600,
+      "files": 1,
+      "private_bytes": 0,
+      "after_write_private_bytes": 17068032,
+      "logical_bytes": 333721600
+    },
+    {
+      "directory": "source/DAComp/dacomp-de/tasks/dacomp-de-evol-026",
+      "sha256": "e448e7a8e7a985e5a0cf282c9527536b1a208e7ba75eeb443a06328df03a5727",
+      "mode": "copytree",
+      "runs": 5,
+      "wall_s": 0.07712783303577453,
+      "cpu_s": 0.07580600000000004,
+      "cloned_bytes": 0,
+      "files": 58,
+      "private_bytes": 488574976,
+      "after_write_private_bytes": 488574976,
+      "logical_bytes": 488425819
+    },
+    {
+      "directory": "source/DAComp/dacomp-de/tasks/dacomp-de-evol-026",
+      "sha256": "e448e7a8e7a985e5a0cf282c9527536b1a208e7ba75eeb443a06328df03a5727",
+      "mode": "copy_workspace",
+      "runs": 5,
+      "wall_s": 0.0008578329579904675,
+      "cpu_s": 0.0008569999999998856,
+      "cloned_bytes": 488425819,
+      "files": 58,
+      "private_bytes": 0,
+      "after_write_private_bytes": 819200,
+      "logical_bytes": 488425819
+    },
+    {
+      "directory": "source/DAComp/dacomp-de/evaluation_suite/gold/dacomp-de-evol-026",
+      "sha256": "ce3139f5d40ddd36c43d8b2d5aa3ffc8c82ef7d53134417626b544bf0e2b549d",
+      "mode": "copytree",
+      "runs": 5,
+      "wall_s": 0.08053020900115371,
+      "cpu_s": 0.07773499999999967,
+      "cloned_bytes": 0,
+      "files": 64,
+      "private_bytes": 500920320,
+      "after_write_private_bytes": 500920320,
+      "logical_bytes": 500754233
+    },
+    {
+      "directory": "source/DAComp/dacomp-de/evaluation_suite/gold/dacomp-de-evol-026",
+      "sha256": "ce3139f5d40ddd36c43d8b2d5aa3ffc8c82ef7d53134417626b544bf0e2b549d",
+      "mode": "copy_workspace",
+      "runs": 5,
+      "wall_s": 0.0010119170183315873,
+      "cpu_s": 0.0010110000000000952,
+      "cloned_bytes": 500754233,
+      "files": 64,
+      "private_bytes": 0,
+      "after_write_private_bytes": 835584,
+      "logical_bytes": 500754233
+    }
+  ]
+}
