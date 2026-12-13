@@ -1,0 +1,27 @@
+{
+  "benchmark": "eval_swe_checkpoints",
+  "python": "3.12.13",
+  "runs": 1,
+  "before": {
+    "histories": 374,
+    "checkpoints": 14394,
+    "sha256": "28fccff1cf13b0b07d3283c90464937ed90f3bdfb45059d597d60d1668c1552a",
+    "wall_s": 297.8143945685588,
+    "cpu_s": 285.9871190000004,
+    "written_bytes": 47217557932,
+    "checkpoint_bytes": 47217557932,
+    "retained_bytes": 1461116540,
+    "peak_rss_bytes": 907476992
+  },
+  "after": {
+    "histories": 374,
+    "checkpoints": 14394,
+    "sha256": "28fccff1cf13b0b07d3283c90464937ed90f3bdfb45059d597d60d1668c1552a",
+    "wall_s": 62.68021880823653,
+    "cpu_s": 45.28370600000031,
+    "written_bytes": 3214451436,
+    "checkpoint_bytes": 41693072366,
+    "retained_bytes": 1281748434,
+    "peak_rss_bytes": 154533888
+  }
+}

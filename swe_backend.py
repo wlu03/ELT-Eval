@@ -1,16 +1,44 @@
 """Attach the ELT-Bench SWE-agent loop to a benchmark's own task container."""
 
 import asyncio
+import hashlib
 import json
 import os
 import shlex
 import subprocess
 import sys
-from contextlib import closing, suppress
+from contextlib import closing, nullcontext, suppress
 from pathlib import Path
 
 import swe_tools
-from tinker_backend import model_endpoint, model_usage
+from tinker_backend import environment_root, model_endpoint, model_usage
+
+# Only replace the exact attempt-zero writer shipped in our native SWE checkout.
+NATIVE_SAVE_SHA256 = "cc4f7154d958001c92c6f1fa9464f4bd897d04d34fc20c88b4b51b9af1ecce87"
+
+
+def _checkpoint_writer(agent):
+    """Share the Tinker checkout's atomic writer for this agent instance only."""
+    import importlib.util
+    import inspect
+    from types import MethodType
+    from unittest.mock import patch
+
+    path = environment_root() / "agents/SWE-agent/sweagent/agent/checkpoint.py"
+    if not path.is_file():
+        return nullcontext()
+    try:
+        source = inspect.getsource(agent.save_trajectory)
+        if hashlib.sha256(source.encode()).hexdigest() != NATIVE_SAVE_SHA256:
+            return nullcontext()
+        spec = importlib.util.spec_from_file_location("elt_checkpoint", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        writer = module.save_agent
+    except (AttributeError, ImportError, OSError, TypeError):
+        return nullcontext()
+    return patch.object(agent, "save_trajectory", MethodType(writer, agent))
+
 
 def run_swe(container, prompt, workdir, output, model, *, timeout, protected, roots,
             extra_instructions, options):
@@ -218,7 +246,8 @@ def _worker(spec):
             (output / "agent.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
 
     run.add_hook(Recorder())
-    with closing(checks), patch.object(local, "_check_bash_command", check_bash):
+    writer = _checkpoint_writer(run.agent) if endpoint else nullcontext()
+    with closing(checks), patch.object(local, "_check_bash_command", check_bash), writer:
         try:
             run.run()
         finally:
