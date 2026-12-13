@@ -101,6 +101,16 @@ class AdapterTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(RuntimeError):
                 spider2_dbt.parse_score(text)
 
+    def test_spider_describes_only_the_current_backend_tools(self):
+        for agent, tool in (("swe", "bash"), ("codex", "shell"), ("claude", "mcp__elt__container_bash"),
+                            ("openhands", "container_bash")):
+            with self.subTest(agent=agent), runner.agent_options(runner.AgentOptions(agent)):
+                instructions = spider2_dbt.tool_instructions()
+                self.assertIn(f"Use {tool} for Bash", instructions)
+                self.assertEqual("apply_patch" in instructions, agent == "codex")
+                self.assertEqual("submit tool" in instructions, agent == "swe")
+                self.assertIn("LOCAL_DB_SQL", instructions)
+
     def test_spider_includes_execution_restrictions_actions_and_full_task(self):
         instruction = "TASK START\n" + "Required transformation.\n" * 1000 + "TASK END"
         prompt = spider2_dbt.native_prompt({"instruction": instruction})

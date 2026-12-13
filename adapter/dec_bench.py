@@ -18,8 +18,7 @@ GATES = {"functional", "correct", "robust", "performant", "production"}
 WORKDIR = "/workspace"
 PROMPT_NOTE = (
     "Start long-lived services in the background with logs redirected. "
-    "Verify the service is reachable before continuing. "
-    "Your work is scored by the benchmark's automated assertions."
+    "Verify the service is reachable before continuing."
 )
 _COMPONENT = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 _LEGACY_REDPANDA_INSTALLER = re.compile(r"https://dl\.redpanda\.com/[^/]+/redpanda/cfg/setup/bash\.deb\.sh")

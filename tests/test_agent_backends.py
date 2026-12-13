@@ -17,6 +17,40 @@ from tinker_backend import (
 
 
 class AgentBackendTests(unittest.TestCase):
+    def test_container_clients_share_scope_and_only_get_applicable_tools(self):
+        from adapter.dec_bench import PROMPT_NOTE
+
+        extra = "Native task rule.\nKeep the original filenames."
+        scope = (
+            "You are a data engineer. Follow the task rules and read applicable AGENTS.md files "
+            "before editing. Start in /project. Edit only under /project/src, /output. "
+            "Do not modify /project/src/config."
+        )
+        for agent, tool in (
+            ("codex", "apply_patch with absolute paths"),
+            ("claude", "mcp__elt__container_bash"),
+            ("openhands", "Use container_bash"),
+            ("swe", "submit tool"),
+        ):
+            for tinker in (False, True):
+                with self.subTest(agent=agent, tinker=tinker):
+                    text = runner.container_instructions(
+                        agent, "/project", ["/project/src", "/output"], ["/project/src/config"],
+                        extra, tinker=tinker,
+                    )
+                    self.assertTrue(text.startswith(scope))
+                    self.assertTrue(text.endswith("\n\n" + extra))
+                    self.assertEqual(text.count(extra), 1)
+                    self.assertIn("Verify your work", text)
+                    self.assertIn(tool, text)
+                    self.assertEqual("submit tool" in text, agent == "swe")
+                    self.assertEqual("apply_patch" in text, agent == "codex")
+                    self.assertEqual("JSON array" in text, agent == "codex" and tinker)
+                    self.assertNotRegex(
+                        (text + PROMPT_NOTE).lower(),
+                        r"\b(reward|score|scored|gold|oracle|rubric|grader|assertions|hint)\b",
+                    )
+
     def test_model_aliases(self):
         self.assertEqual(tinker_model("inkling-mini"), INKLING_MINI)
         self.assertEqual(tinker_model("smoke-qwen"), "Qwen/Qwen3.5-4B")
