@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -160,6 +161,13 @@ def elt_runner(agent="codex"):
 
 
 def agent_defaults():
+    # The separate OpenHands environment intentionally has no Codex SDK.
+    # Fetching a task's native turn budget must work in that interpreter too.
+    if current_agent() in {"claude", "openhands"}:
+        from sdk_backend import DEFAULT_MODELS, DEFAULT_TURNS
+
+        return SimpleNamespace(model=DEFAULT_MODELS[current_agent()],
+                               max_turns=current_options().max_turns or DEFAULT_TURNS)
     with patch.object(sys, "argv", ["elt-agent"]):
         defaults = elt_runner().parse_args()
     if _OPTIONS.get().max_turns is not None:

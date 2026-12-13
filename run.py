@@ -3,6 +3,7 @@
 import argparse
 import importlib
 import os
+import sys
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,10 @@ def main(argv=None):
     grading.add_argument("--grade-prediction", type=Path,
                          help="Grade a saved BIRD-CRITIC prediction without sampling.")
     args = parser.parse_args(argv)
+    if args.agent == "openhands" and argv is None and not (args.list_tasks or args.grade_prediction):
+        python = ROOT / ".venv-openhands/bin/python"
+        if python.is_file() and Path(sys.prefix).resolve() != python.parents[1].resolve():
+            os.execv(python, [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
     if (args.defer_grading or args.grade_prediction) and (args.benchmark != "bird-critic" or args.list_tasks):
         parser.error("Deferred grading and saved predictions require a BIRD-CRITIC task run.")
     if args.grade_prediction and args.task == "taskall":

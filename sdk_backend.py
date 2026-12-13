@@ -11,6 +11,9 @@ from unittest.mock import patch
 
 from tinker_backend import model_endpoint, model_usage
 
+DEFAULT_MODELS = {"claude": "claude-sonnet-4-5", "openhands": "anthropic/claude-sonnet-4-5"}
+DEFAULT_TURNS = 100
+
 
 def _tool_call(name, call_id, arguments):
     return {"type": "tool_call", "name": name, "arguments": arguments,
@@ -50,7 +53,7 @@ async def _claude(upstream, prompt, system, state, model, endpoint, functions, t
         system_prompt=system, cwd=str(state), tools=[], setting_sources=[],
         allowed_tools=[f"mcp__elt__{f.__name__}" for f in functions],
         mcp_servers={"elt": server}, permission_mode="acceptEdits", max_turns=turns,
-        model=model or "claude-sonnet-4-5", env=env,
+        model=model or DEFAULT_MODELS["claude"], env=env,
         cli_path=os.environ.get("ELT_EVAL_CLAUDE_CLI"),
         extra_args={"strict-mcp-config": None},
     )
@@ -126,7 +129,7 @@ def _openhands(upstream, prompt, system, state, model, endpoint, functions, turn
                                  observation_type=MCPToolObservation, executor=Executor()))
         return upstream.Tool(name=name)
 
-    provider = {"model": model or "anthropic/claude-sonnet-4-5"}
+    provider = {"model": model or DEFAULT_MODELS["openhands"]}
     if endpoint:
         provider.update(model="openai/gpt-4.1", base_url=endpoint["url"], api_key=endpoint["token"])
     elif key := os.environ.get("LLM_API_KEY"):
@@ -193,16 +196,17 @@ def run_sdk_tools(agent, prompt, system, output, model, functions, *, options, t
     state.mkdir()
 
     async def execute():
-        turns = options.max_turns or 100
+        turns = options.max_turns or DEFAULT_TURNS
+        selected = model or DEFAULT_MODELS[agent]
         async with model_endpoint(model, output, turns=turns, max_tokens=options.max_tokens) as endpoint:
-            arguments = (upstream, prompt, system, state, model, endpoint, functions, turns, timeout)
+            arguments = (upstream, prompt, system, state, selected, endpoint, functions, turns, timeout)
             if agent == "claude":
                 recorder, trajectory, usage = await _claude(*arguments)
             else:
                 async with asyncio.timeout(timeout):
                     recorder, trajectory, usage = await asyncio.to_thread(_openhands, *arguments)
         record = {
-            "agent": agent, "model": endpoint["model"] if endpoint else model,
+            "agent": agent, "model": endpoint["model"] if endpoint else selected,
             "finished": not recorder.is_error, "num_turns": recorder.num_turns,
             "result": recorder.final_text, "usage": model_usage(endpoint) or usage,
             "trajectory": trajectory, "sdk_trajectory": recorder.turns,

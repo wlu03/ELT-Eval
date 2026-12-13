@@ -1,0 +1,6 @@
+-e ./source/ade-bench
+openhands-sdk==1.66.0
+openhands-tools==1.66.0
+databricks-sql-connector
+databricks-sdk
+redshift-connector

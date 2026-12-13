@@ -50,6 +50,15 @@ class AgentBackendTests(unittest.TestCase):
         self.assertEqual(runner.current_agent(), "codex")
         self.assertEqual(runner.agent_defaults().max_turns, defaults)
 
+    def test_sdk_prompt_budgets_do_not_import_the_codex_sdk(self):
+        for agent, model in (("claude", "claude-sonnet-4-5"), ("openhands", "anthropic/claude-sonnet-4-5")):
+            with self.subTest(agent=agent), patch.object(runner, "elt_runner", side_effect=ImportError("agents")):
+                with runner.agent_options(runner.AgentOptions(agent)):
+                    self.assertEqual(runner.agent_defaults().model, model)
+                    self.assertEqual(runner.agent_defaults().max_turns, 100)
+                with runner.agent_options(runner.AgentOptions(agent, 9)):
+                    self.assertEqual(runner.agent_defaults().max_turns, 9)
+
     def test_inkling_selection_uses_responses_sdk_without_sampling(self):
         module = runner.elt_runner()
 

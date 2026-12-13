@@ -1,6 +1,7 @@
 /source/
 /runs/
 /.venv/
+/.venv-openhands/
 __pycache__/
 *.pyc
 .env
