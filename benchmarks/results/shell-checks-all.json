@@ -1,0 +1,25 @@
+{
+  "benchmark": "swe_shell_checks",
+  "runs": 1,
+  "identity": {
+    "histories": 374,
+    "checks": 27814,
+    "input_sha256": "06cdd4625e4f1a7bb9a521f362886f5687018bf18379ee698535845478ebb08d",
+    "errors": 0,
+    "output_sha256": "44cba1831e87e9c90d063d3ca35466de3a5be34634c40ae7784d25e25b679fbc"
+  },
+  "original": {
+    "wall_s": 1033.755411582999,
+    "host_cpu_s": 483.77814399999994,
+    "container_cpu_s": 246.321471,
+    "direct_checks": 27814,
+    "container_peak_bytes": 22122496
+  },
+  "relay": {
+    "wall_s": 66.31984166696202,
+    "host_cpu_s": 10.280157999999972,
+    "container_cpu_s": 44.490066,
+    "direct_checks": 0,
+    "container_peak_bytes": 16453632
+  }
+}
