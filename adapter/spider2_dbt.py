@@ -89,6 +89,8 @@ def run(task_id, output, model, db):
 
     _, agent = run_project(project, task_id, native_prompt(task), output, model,
                            extra_instructions=TOOL_INSTRUCTIONS)
+    if not agent["finished"]:
+        raise RuntimeError(f"Agent failed ({agent.get('exit_status') or 'unknown'}). See agent.json")
     submission = output / "submission"
     (submission / "results_metadata.jsonl").write_text(json.dumps({
         "instance_id": task_id, "answer_type": "file", "answer_or_path": database,

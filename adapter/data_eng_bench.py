@@ -51,6 +51,8 @@ def run(task_id, output, model, db):
                 initialize(name, environment.get("healthcheck"))
                 agent = run_agent(name, (task / "instruction.md").read_text(), "/app",
                                    output, model, timeout=config["agent"].get("timeout_sec", 4000))
+                if not agent["finished"]:
+                    raise RuntimeError(f"Agent failed ({agent.get('exit_status') or 'unknown'}). See agent.json")
                 command("docker", "cp", f"{name}:/app", output / "submission", timeout=300)
                 # Transfer filesystem state to a fresh verifier container. No
                 # agent/background processes survive to observe hidden tests.

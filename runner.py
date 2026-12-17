@@ -209,6 +209,7 @@ def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
 
     async def execute():
         recorder = StructuredRecorder()
+        failure = None
         result = None
         client = None
         resolved = model
@@ -246,8 +247,10 @@ def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
                         if event.type == "run_item_stream_event":
                             recorder.record_run_item(event.item)
             except Exception as exc:
+                failure = exc
                 recorder.record_error(exc)
             finally:
+                recorder.finalize(failure)
                 if result is not None:
                     with suppress(Exception):
                         recorder.finalize_usage(result)
@@ -256,7 +259,8 @@ def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
                 if client is not None:
                     await client.close()
         record = {
-            "model": resolved, "agent": "codex", "finished": not recorder.is_error,
+            "model": resolved, "agent": "codex", "exit_status": recorder.status,
+            "error": recorder.error_text or None, "finished": not recorder.is_error,
             "num_turns": recorder.num_turns, "usage": recorder.usage,
             "result": recorder.final_text, "trajectory": recorder.turns,
         }
