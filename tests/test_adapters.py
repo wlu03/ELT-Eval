@@ -235,9 +235,9 @@ class AdapterTests(unittest.TestCase):
 
         def tools(name):
             self.assertEqual(module.CONTAINER_WORKDIR, "/app")
-            self.assertIsNone(module._enforce_workspace("/app/model.sql"))
-            self.assertIsNotNone(module._enforce_workspace("/app/symlink-to-gold"))
-            self.assertIsNotNone(module._enforce_workspace("/app/run.py"))
+            self.assertIsNone(module._resolve_writable("/app/model.sql")[1])
+            self.assertIsNotNone(module._resolve_writable("/app/symlink-to-gold")[1])
+            self.assertIsNotNone(module._resolve_writable("/app/run.py")[1])
             return build(name)
 
         def realpath(*args, **kwargs):
@@ -418,6 +418,8 @@ class DockerTests(unittest.TestCase):
                                "import duckdb; duckdb.connect('/fixtures/submission/test/result.duckdb').execute('update model set id=2')")
                 self.assertEqual(spider2_dbt.parse_score(runner.command(*argv).stdout)["score"], 0)
 
+                # Replace the container-owned file in the host-owned directory.
+                (root / "gold/test/result.duckdb").unlink()
                 (root / "gold/test/result.duckdb").write_bytes(b"invalid gold")
                 with self.assertRaises(RuntimeError):
                     runner.command(*argv)

@@ -150,7 +150,9 @@ def elt_runner(agent="codex"):
     path = require(SOURCE / AGENTS[agent])
     spec = importlib.util.spec_from_file_location(f"elt_eval_{agent}", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Support sibling imports as when running the upstream agent directly.
+    with patch.object(sys, "path", [str(path.parent), *sys.path]):
+        spec.loader.exec_module(module)
     # Keep per-attempt traces in runs/, not a second transcript in source/.
     for handler in list(module.logger.handlers):
         if isinstance(handler, logging.FileHandler):
@@ -352,7 +354,7 @@ def run_agent(container_name, prompt, workdir, output, model=None,
     # The source module's tools resolve these globals at call time. Serialize
     # sessions and restore them afterward; never invoke its ELT setup/main().
     with _AGENT_LOCK, patch.object(module, "CONTAINER_WORKDIR", workdir), \
-            patch.object(module, "_enforce_workspace", validate_path):
+            patch.object(module, "_resolve_writable", lambda path: (path, validate_path(path))):
         tools = module.build_tools(container_name)
         if tinker:
             for tool in tools:
