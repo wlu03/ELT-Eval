@@ -221,6 +221,13 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.within(self.root, "/gold")
 
+    def test_codex_exception_marks_run_unfinished(self):
+        module = runner.elt_runner()
+        with patch.object(module.Runner, "run_streamed", side_effect=TimeoutError("test timeout")):
+            record = runner.run_codex_tools("task", "system", self.out, "model", [])
+        self.assertFalse(record["finished"])
+        self.assertIn("TimeoutError", record["error"])
+
     def test_shared_agent_uses_native_prompt_and_never_resets_elt_warehouse(self):
         module = runner.elt_runner()
         original_workdir = module.CONTAINER_WORKDIR
@@ -404,12 +411,16 @@ class DockerTests(unittest.TestCase):
                                "import duckdb; "
                                "duckdb.connect('/fixtures/gold/test/result.duckdb').execute('create table model as select 1 as id'); "
                                "duckdb.connect('/fixtures/submission/test/result.duckdb').execute('create table model as select 1 as id')")
-                argv = ("docker", "exec", name, "python", "evaluate.py", "--gold_dir",
+                argv = ("docker", "exec", name, "python", "-c", spider2_dbt.EVALUATE, "--gold_dir",
                         "/fixtures/gold", "--result_dir", "/fixtures/submission")
                 self.assertEqual(spider2_dbt.parse_score(runner.command(*argv).stdout)["score"], 1)
                 runner.command("docker", "exec", name, "python", "-c",
                                "import duckdb; duckdb.connect('/fixtures/submission/test/result.duckdb').execute('update model set id=2')")
                 self.assertEqual(spider2_dbt.parse_score(runner.command(*argv).stdout)["score"], 0)
+
+                (root / "gold/test/result.duckdb").write_bytes(b"invalid gold")
+                with self.assertRaises(RuntimeError):
+                    runner.command(*argv)
 
     def test_original_dacomp_cfs_rebuild_and_partial_credit(self):
         suite = runner.require(dacomp_de.BENCH / "evaluation_suite")
