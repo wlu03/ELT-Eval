@@ -275,7 +275,7 @@ class AdapterTests(unittest.TestCase):
         @contextmanager
         def lifecycle(image, *args, **kwargs):
             self.assertEqual(active, [])
-            name = "verifier" if ":" in image else "agent"
+            name = "verifier" if args[0] == "/" else "agent"
             active.append(name)
             yield name
             active.pop()
@@ -296,7 +296,9 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(agent.call_args.args[1], "Original complete instructions")
         self.assertEqual(result["native_reward"], 0)
         self.assertEqual(active, [])
-        self.assertTrue(any("commit" in args for args in commands))
+        self.assertFalse(any("commit" in args for args in commands))
+        self.assertIn(("docker", "stop", "-t", "1", "agent"), commands)
+        self.assertIn(("docker", "cp", self.out / "submission", "verifier:/app"), commands)
 
     def test_ade_uses_original_harness_and_custom_agent_hook(self):
         from ade_bench.harness_models import FailureMode
