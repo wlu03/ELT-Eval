@@ -2,7 +2,6 @@
 
 import os
 import time
-import tomllib
 from uuid import uuid4
 
 from runner import SOURCE, command, container, require, run_agent
@@ -11,6 +10,8 @@ REPO = SOURCE / "data-eng-bench"
 
 
 def tasks(db):
+    if db not in ("duckdb", "snowflake"):
+        return []
     return sorted(path.parent.name for path in require(REPO / "tasks").glob("*/task.toml"))
 
 
@@ -29,7 +30,18 @@ def initialize(name, health):
     command("docker", "exec", name, "touch", "/tmp/entrypoint_ready")
 
 
+def resource_limits(environment, db):
+    limits = ["--cpus", str(environment.get("cpus", 2)),
+              "--memory", f"{environment.get('memory_mb', 8000)}m"]
+    if (db == "duckdb" and "storage_mb" in environment
+            and os.getenv("ELT_EVAL_ALLOW_UNLIMITED_STORAGE") != "1"):
+        limits.extend(["--storage-opt", f"size={environment['storage_mb']}m"])
+    return limits
+
+
 def run(task_id, output, model, db):
+    import tomllib
+
     if task_id not in tasks(db) or db not in ("duckdb", "snowflake"):
         raise ValueError(f"Unsupported data-eng-bench task/backend: {task_id}/{db}")
     task = require(REPO / "tasks" / task_id)
@@ -41,9 +53,8 @@ def run(task_id, output, model, db):
     env = {"DB_TYPE": db}
     if db == "snowflake":
         env.update({key: value for key, value in os.environ.items() if key.startswith("SNOWFLAKE_")})
-    limits = ["--cpus", str(environment.get("cpus", 2)),
-              "--memory", f"{environment.get('memory_mb', 8000)}m"]
-    snapshot = f"elt-eval-submission:{uuid4().hex}"
+    limits = resource_limits(environment, db)
+    snapshot = f"elt-eval-submission:{uuid4().hex}" if db == "snowflake" else None
     cleanup_done = False
     try:
         with container(image, "/app", env=env, limits=limits) as name:
@@ -51,21 +62,29 @@ def run(task_id, output, model, db):
                 initialize(name, environment.get("healthcheck"))
                 agent = run_agent(name, (task / "instruction.md").read_text(), "/app",
                                    output, model, timeout=config["agent"].get("timeout_sec", 4000))
+                if not agent["finished"]:
+                    raise RuntimeError(f"Agent failed ({agent.get('exit_status') or 'unknown'}). See agent.json")
+                if not snapshot:
+                    command("docker", "stop", "-t", "1", name, timeout=30)
                 command("docker", "cp", f"{name}:/app", output / "submission", timeout=300)
-                # Transfer filesystem state to a fresh verifier container. No
-                # agent/background processes survive to observe hidden tests.
-                command("docker", "commit", name, snapshot, timeout=300)
+                if snapshot:
+                    command("docker", "commit", name, snapshot, timeout=300)
             except BaseException:
                 if db == "snowflake":
                     command("docker", "exec", name, "python3", "/cleanup_snowflake.py",
                             check=False, timeout=120)
                     cleanup_done = True
                 raise
-        with container(snapshot, "/app", limits=limits) as name:
+        with container(snapshot or image, "/app" if snapshot else "/", limits=limits) as name:
             try:
+                if not snapshot:
+                    # Preserve deletions while leaving the image's tools and tests intact.
+                    command("docker", "exec", name, "rm", "-rf", "/app", timeout=120)
+                    command("docker", "cp", output / "submission", f"{name}:/app", timeout=300)
+                    initialize(name, None)
                 command("docker", "cp", task / "tests", f"{name}:/tests")
                 evaluated = command(
-                    "docker", "exec", name, "bash", "/tests/test.sh",
+                    "docker", "exec", "-w", "/app", name, "bash", "/tests/test.sh",
                     timeout=config["verifier"].get("timeout_sec", 3000),
                     check=False, log=output / "evaluation.log",
                 )
@@ -78,6 +97,7 @@ def run(task_id, output, model, db):
                 if reward == "1" and evaluated.returncode:
                     raise RuntimeError("Verifier exited with an error despite reward=1")
                 return {"status": "evaluated", "agent_finished": agent["finished"],
+                        "storage_limit_enforced": "--storage-opt" in limits,
                         "native_reward": int(reward), "verifier_exit_code": evaluated.returncode}
             finally:
                 if db == "snowflake":
@@ -89,4 +109,5 @@ def run(task_id, output, model, db):
         if db == "snowflake" and not cleanup_done:
             command("docker", "run", "--rm", "--entrypoint", "python3", snapshot,
                     "/cleanup_snowflake.py", check=False, timeout=180)
-        command("docker", "image", "rm", snapshot, check=False, timeout=120)
+        if snapshot:
+            command("docker", "image", "rm", snapshot, check=False, timeout=120)

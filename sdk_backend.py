@@ -64,6 +64,7 @@ async def _claude(upstream, prompt, system, state, model, endpoint, functions, t
     async with asyncio.timeout(timeout):
         async for message in upstream.query(prompt=messages(), options=options):
             recorder.record(message)
+    recorder.finalize()
     trajectory = []
     for turn in recorder.turns:
         for block in turn["content"]:
@@ -98,7 +99,6 @@ def _openhands_schema(name, fields):
 
 
 def _openhands(upstream, prompt, system, state, model, endpoint, functions, turns, timeout):
-    from openhands.sdk.conversation.state import ConversationExecutionStatus
     from openhands.sdk.mcp.definition import MCPToolObservation
     from openhands.sdk.tool import ToolExecutor, register_tool
 
@@ -157,7 +157,7 @@ def _openhands(upstream, prompt, system, state, model, endpoint, functions, turn
     try:
         conversation.send_message(upstream.Message(role="user", content=[upstream.TextContent(text=prompt)]))
         conversation.run()
-        recorder.is_error |= conversation.state.execution_status != ConversationExecutionStatus.FINISHED
+        recorder.finalize(conversation.state.execution_status.value, None)
         combined = conversation.conversation_stats.get_combined_metrics()
         usage = combined.get_snapshot().model_dump(mode="json")
         return recorder, trajectory, usage
@@ -203,6 +203,7 @@ def run_sdk_tools(agent, prompt, system, output, model, functions, *, options, t
                     recorder, trajectory, usage = await asyncio.to_thread(_openhands, *arguments)
         record = {
             "agent": agent, "model": endpoint["model"] if endpoint else model,
+            "exit_status": recorder.status, "error": recorder.error_text or None,
             "finished": not recorder.is_error, "num_turns": recorder.num_turns,
             "result": recorder.final_text, "usage": model_usage(endpoint) or usage,
             "trajectory": trajectory, "sdk_trajectory": recorder.turns,

@@ -147,7 +147,7 @@ class AdapterTests(unittest.TestCase):
             self.assertIn("actual tool calls", kwargs["extra_instructions"])
             target = output / "submission" / task
             shutil.copytree(src, target)
-            return target, {"finished": True}
+            return target, {"finished": True, "result": "./airbnb.duckdb"}
 
         with patch.object(spider2_dbt, "BENCH", bench), \
                 patch.object(spider2_dbt, "run_project", solve), \
@@ -158,7 +158,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(metadata, {"instance_id": "airbnb001", "answer_type": "file",
                                     "answer_or_path": "./airbnb.duckdb"})
         self.assertEqual(result["native_result"]["score"], 0)
-        self.assertIn("evaluate.py", cmd.call_args.args)
+        self.assertIn(spider2_dbt.EVALUATE, cmd.call_args.args)
         self.assertEqual((project / "airbnb.duckdb").read_bytes(), b"starting database")
 
     def test_dacomp_cfs_retains_partial_credit(self):
@@ -221,6 +221,13 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.within(self.root, "/gold")
 
+    def test_codex_exception_marks_run_unfinished(self):
+        module = runner.elt_runner()
+        with patch.object(module.Runner, "run_streamed", side_effect=TimeoutError("test timeout")):
+            record = runner.run_codex_tools("task", "system", self.out, "model", [])
+        self.assertFalse(record["finished"])
+        self.assertIn("TimeoutError", record["error"])
+
     def test_shared_agent_uses_native_prompt_and_never_resets_elt_warehouse(self):
         module = runner.elt_runner()
         original_workdir = module.CONTAINER_WORKDIR
@@ -228,9 +235,9 @@ class AdapterTests(unittest.TestCase):
 
         def tools(name):
             self.assertEqual(module.CONTAINER_WORKDIR, "/app")
-            self.assertIsNone(module._enforce_workspace("/app/model.sql"))
-            self.assertIsNotNone(module._enforce_workspace("/app/symlink-to-gold"))
-            self.assertIsNotNone(module._enforce_workspace("/app/run.py"))
+            self.assertIsNone(module._resolve_writable("/app/model.sql")[1])
+            self.assertIsNotNone(module._resolve_writable("/app/symlink-to-gold")[1])
+            self.assertIsNotNone(module._resolve_writable("/app/run.py")[1])
             return build(name)
 
         def realpath(*args, **kwargs):
@@ -275,7 +282,7 @@ class AdapterTests(unittest.TestCase):
         @contextmanager
         def lifecycle(image, *args, **kwargs):
             self.assertEqual(active, [])
-            name = "verifier" if ":" in image else "agent"
+            name = "verifier" if args[0] == "/" else "agent"
             active.append(name)
             yield name
             active.pop()
@@ -296,13 +303,18 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(agent.call_args.args[1], "Original complete instructions")
         self.assertEqual(result["native_reward"], 0)
         self.assertEqual(active, [])
-        self.assertTrue(any("commit" in args for args in commands))
+        self.assertFalse(any("commit" in args for args in commands))
+        self.assertIn(("docker", "stop", "-t", "1", "agent"), commands)
+        self.assertIn(("docker", "cp", self.out / "submission", "verifier:/app"), commands)
 
     def test_ade_uses_original_harness_and_custom_agent_hook(self):
         from ade_bench.harness_models import FailureMode
         repo = self.root / "ade"
         (repo / "tasks/airbnb001").mkdir(parents=True)
-        (repo / "tasks/airbnb001/task.yaml").write_text("max_agent_timeout_sec: 12\n")
+        (repo / "tasks/airbnb001/task.yaml").write_text(
+            "max_agent_timeout_sec: 12\nstatus: ready\nprompts: [{key: base}]\n"
+            "variants: [{db_type: duckdb, project_type: dbt}]\n"
+        )
         logs = self.out / "logs"
         logs.mkdir()
         project_instructions = "NATIVE PROJECT POLICY\n" + "Keep this rule.\n" * 1000 + "POLICY END"
@@ -318,6 +330,7 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual(kwargs["plugin_set_names"], ["none"])
                 self.assertEqual(kwargs["n_concurrent_trials"], 1)
                 inner.factory = kwargs["agent_factory"]
+                self.assertEqual(inner.factory.agent_name.value, "swe")
 
             def run(inner):
                 agent = inner.factory.get_agent()
@@ -339,14 +352,14 @@ class AdapterTests(unittest.TestCase):
             }
 
         with runner.agent_options(options), patch.object(ade_bench, "REPO", repo), \
-                patch.object(ade_bench, "tasks", return_value=["airbnb001"]), \
                 patch.object(ade_bench, "agent_defaults", return_value=SimpleNamespace(model="model", max_turns=100)), \
                 patch.object(ade_bench, "command", return_value=completed(project_instructions)), \
                 patch.object(ade_bench, "run_agent", side_effect=configured_agent) as run_agent, \
                 patch("ade_bench.harness.Harness", Harness):
             result = ade_bench.run("airbnb001", self.out, None, "duckdb")
         self.assertEqual(run_agent.call_args.kwargs["timeout"], 12)
-        self.assertIn(project_instructions, run_agent.call_args.kwargs["extra_instructions"])
+        self.assertEqual(run_agent.call_args.kwargs["extra_instructions"], "")
+        self.assertEqual(result["agent"], "swe")
         self.assertEqual(run_agent.call_args.args[:3], ("prepared-by-ade", "Native ADE prompt", "/app"))
         self.assertEqual(result["status"], "evaluated")
         self.assertFalse(result["native_result"]["results"][0]["is_resolved"])
@@ -398,12 +411,18 @@ class DockerTests(unittest.TestCase):
                                "import duckdb; "
                                "duckdb.connect('/fixtures/gold/test/result.duckdb').execute('create table model as select 1 as id'); "
                                "duckdb.connect('/fixtures/submission/test/result.duckdb').execute('create table model as select 1 as id')")
-                argv = ("docker", "exec", name, "python", "evaluate.py", "--gold_dir",
+                argv = ("docker", "exec", name, "python", "-c", spider2_dbt.EVALUATE, "--gold_dir",
                         "/fixtures/gold", "--result_dir", "/fixtures/submission")
                 self.assertEqual(spider2_dbt.parse_score(runner.command(*argv).stdout)["score"], 1)
                 runner.command("docker", "exec", name, "python", "-c",
                                "import duckdb; duckdb.connect('/fixtures/submission/test/result.duckdb').execute('update model set id=2')")
                 self.assertEqual(spider2_dbt.parse_score(runner.command(*argv).stdout)["score"], 0)
+
+                # Replace the container-owned file in the host-owned directory.
+                (root / "gold/test/result.duckdb").unlink()
+                (root / "gold/test/result.duckdb").write_bytes(b"invalid gold")
+                with self.assertRaises(RuntimeError):
+                    runner.command(*argv)
 
     def test_original_dacomp_cfs_rebuild_and_partial_credit(self):
         suite = runner.require(dacomp_de.BENCH / "evaluation_suite")

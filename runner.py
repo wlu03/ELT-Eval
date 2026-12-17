@@ -150,7 +150,9 @@ def elt_runner(agent="codex"):
     path = require(SOURCE / AGENTS[agent])
     spec = importlib.util.spec_from_file_location(f"elt_eval_{agent}", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Support sibling imports as when running the upstream agent directly.
+    with patch.object(sys, "path", [str(path.parent), *sys.path]):
+        spec.loader.exec_module(module)
     # Keep per-attempt traces in runs/, not a second transcript in source/.
     for handler in list(module.logger.handlers):
         if isinstance(handler, logging.FileHandler):
@@ -209,6 +211,7 @@ def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
 
     async def execute():
         recorder = StructuredRecorder()
+        failure = None
         result = None
         client = None
         resolved = model
@@ -246,8 +249,10 @@ def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
                         if event.type == "run_item_stream_event":
                             recorder.record_run_item(event.item)
             except Exception as exc:
+                failure = exc
                 recorder.record_error(exc)
             finally:
+                recorder.finalize(failure)
                 if result is not None:
                     with suppress(Exception):
                         recorder.finalize_usage(result)
@@ -256,7 +261,8 @@ def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
                 if client is not None:
                     await client.close()
         record = {
-            "model": resolved, "agent": "codex", "finished": not recorder.is_error,
+            "model": resolved, "agent": "codex", "exit_status": recorder.status,
+            "error": recorder.error_text or None, "finished": not recorder.is_error,
             "num_turns": recorder.num_turns, "usage": recorder.usage,
             "result": recorder.final_text, "trajectory": recorder.turns,
         }
@@ -348,7 +354,7 @@ def run_agent(container_name, prompt, workdir, output, model=None,
     # The source module's tools resolve these globals at call time. Serialize
     # sessions and restore them afterward; never invoke its ELT setup/main().
     with _AGENT_LOCK, patch.object(module, "CONTAINER_WORKDIR", workdir), \
-            patch.object(module, "_enforce_workspace", validate_path):
+            patch.object(module, "_resolve_writable", lambda path: (path, validate_path(path))):
         tools = module.build_tools(container_name)
         if tinker:
             for tool in tools:

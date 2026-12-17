@@ -8,20 +8,59 @@ import shutil
 import yaml
 
 from runner import (
-    SOURCE, RUNTIME_IMAGE, agent_defaults, command, container, require, run_project, within,
+    SOURCE, RUNTIME_IMAGE, agent_defaults, command, container, current_agent, require, run_project, within,
 )
 
 REPO = SOURCE / "Spider2"
 BENCH = REPO / "spider2-dbt"
 
-TOOL_INSTRUCTIONS = (
-    "The Spider prompt preserves its native action descriptions and response format. "
-    "Adapt only that tool protocol: invoke shell for Bash; invoke Python's duckdb "
-    "library through shell for LOCAL_DB_SQL; invoke apply_patch with absolute paths "
-    "for CreateFile/EditFile; return the required DuckDB filename in your final "
-    "response for Terminate. Use actual tool calls instead of textual Thought/Action "
-    "messages. All native task requirements and restrictions remain in force."
-)
+def tool_instructions():
+    agent = current_agent()
+    tools = {
+        "codex": "Use shell for commands and apply_patch with absolute paths for edits.",
+        "swe": "Use bash and the SWE editing tools.",
+        "claude": "Use container_bash for commands and edits.",
+        "openhands": "Use container_bash for commands and edits.",
+    }
+    finish = ("Put only the DuckDB filename in the discussion for the submit call."
+              if agent == "swe" else "Return only the DuckDB filename in your final response.")
+    return (f"Use actual tool calls for the Spider actions. {tools[agent]} "
+            f"Use Python's duckdb library for LOCAL_DB_SQL. {finish} "
+            "All native task requirements and restrictions remain in force.")
+
+
+def submission_metadata(task_id, workspace, answer):
+    # Spider treats an empty or nonexistent submission as a text answer (zero).
+    path = (answer or "").strip().removeprefix("/workspace/")
+    metadata = {"instance_id": task_id, "answer_type": "answer", "answer_or_path": path}
+    if path.endswith(".duckdb") and "\x00" not in path:
+        try:
+            candidate = within(workspace, path)
+            if candidate.is_file() and candidate == workspace.resolve() / path:
+                metadata["answer_type"] = "file"
+        except (ValueError, OSError, RuntimeError):
+            pass  # Invalid paths and symlink loops are invalid submissions.
+    return metadata
+
+
+# Native evaluate.py catches every exception from duckdb_match and awards zero.
+# Preserve ordinary mismatches (including absent prediction tables), but surface
+# exceptions escaping the comparator, such as corrupt gold or invalid parameters.
+EVALUATE = """
+import evaluate
+compare = evaluate.duckdb_match
+errors = []
+def checked(*args, **kwargs):
+    try:
+        return compare(*args, **kwargs)
+    except Exception as error:
+        errors.append(error)
+        raise
+evaluate.duckdb_match = checked
+evaluate.main()
+if errors:
+    raise errors[0]
+"""
 
 
 def records(path):
@@ -87,25 +126,25 @@ def run(task_id, output, model, db):
         for filename in ([files] if isinstance(files, str) else files):
             require(within(suite / "gold" / task_id, filename))
 
-    _, agent = run_project(project, task_id, native_prompt(task), output, model,
-                           extra_instructions=TOOL_INSTRUCTIONS)
+    workspace, agent = run_project(project, task_id, native_prompt(task), output, model,
+                           extra_instructions=tool_instructions())
+    if not agent["finished"]:
+        raise RuntimeError(f"Agent failed ({agent.get('exit_status') or 'unknown'}). See agent.json")
     submission = output / "submission"
-    (submission / "results_metadata.jsonl").write_text(json.dumps({
-        "instance_id": task_id, "answer_type": "file", "answer_or_path": database,
-    }) + "\n")
+    metadata = submission_metadata(task_id, workspace, agent.get("result"))
+    (submission / "results_metadata.jsonl").write_text(json.dumps(metadata) + "\n")
 
-    # Gold is never mounted in the agent container. Use a separate writable copy
-    # because the original evaluator opens DuckDB files in read/write mode.
+    # Expose only the selected gold files to the grader.
     gold = output / "gold"
     gold.mkdir()
     shutil.copy2(suite / "gold/spider2_eval.jsonl", gold)
     shutil.copytree(suite / "gold" / task_id, gold / task_id)
     with container(RUNTIME_IMAGE, "/evaluation", [
-        (suite, "/evaluation", True), (submission, "/submission", False),
-        (gold, "/gold", False),
+        (suite, "/evaluation", True), (submission, "/submission", True),
+        (gold, "/gold", True),
     ]) as name:
         evaluated = command(
-            "docker", "exec", name, "python", "evaluate.py",
+            "docker", "exec", name, "python", "-c", EVALUATE,
             "--result_dir", "/submission", "--gold_dir", "/gold",
             log=output / "evaluation.log", timeout=3600,
         )
