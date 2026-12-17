@@ -302,7 +302,10 @@ class AdapterTests(unittest.TestCase):
         from ade_bench.harness_models import FailureMode
         repo = self.root / "ade"
         (repo / "tasks/airbnb001").mkdir(parents=True)
-        (repo / "tasks/airbnb001/task.yaml").write_text("max_agent_timeout_sec: 12\n")
+        (repo / "tasks/airbnb001/task.yaml").write_text(
+            "max_agent_timeout_sec: 12\nstatus: ready\nprompts: [{key: base}]\n"
+            "variants: [{db_type: duckdb, project_type: dbt}]\n"
+        )
         logs = self.out / "logs"
         logs.mkdir()
         project_instructions = "NATIVE PROJECT POLICY\n" + "Keep this rule.\n" * 1000 + "POLICY END"
@@ -318,6 +321,7 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual(kwargs["plugin_set_names"], ["none"])
                 self.assertEqual(kwargs["n_concurrent_trials"], 1)
                 inner.factory = kwargs["agent_factory"]
+                self.assertEqual(inner.factory.agent_name.value, "swe")
 
             def run(inner):
                 agent = inner.factory.get_agent()
@@ -339,14 +343,14 @@ class AdapterTests(unittest.TestCase):
             }
 
         with runner.agent_options(options), patch.object(ade_bench, "REPO", repo), \
-                patch.object(ade_bench, "tasks", return_value=["airbnb001"]), \
                 patch.object(ade_bench, "agent_defaults", return_value=SimpleNamespace(model="model", max_turns=100)), \
                 patch.object(ade_bench, "command", return_value=completed(project_instructions)), \
                 patch.object(ade_bench, "run_agent", side_effect=configured_agent) as run_agent, \
                 patch("ade_bench.harness.Harness", Harness):
             result = ade_bench.run("airbnb001", self.out, None, "duckdb")
         self.assertEqual(run_agent.call_args.kwargs["timeout"], 12)
-        self.assertIn(project_instructions, run_agent.call_args.kwargs["extra_instructions"])
+        self.assertEqual(run_agent.call_args.kwargs["extra_instructions"], "")
+        self.assertEqual(result["agent"], "swe")
         self.assertEqual(run_agent.call_args.args[:3], ("prepared-by-ade", "Native ADE prompt", "/app"))
         self.assertEqual(result["status"], "evaluated")
         self.assertFalse(result["native_result"]["results"][0]["is_resolved"])
