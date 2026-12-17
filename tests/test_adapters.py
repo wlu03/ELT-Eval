@@ -147,7 +147,7 @@ class AdapterTests(unittest.TestCase):
             self.assertIn("actual tool calls", kwargs["extra_instructions"])
             target = output / "submission" / task
             shutil.copytree(src, target)
-            return target, {"finished": True}
+            return target, {"finished": True, "result": "./airbnb.duckdb"}
 
         with patch.object(spider2_dbt, "BENCH", bench), \
                 patch.object(spider2_dbt, "run_project", solve), \
@@ -158,7 +158,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(metadata, {"instance_id": "airbnb001", "answer_type": "file",
                                     "answer_or_path": "./airbnb.duckdb"})
         self.assertEqual(result["native_result"]["score"], 0)
-        self.assertIn("evaluate.py", cmd.call_args.args)
+        self.assertIn(spider2_dbt.EVALUATE, cmd.call_args.args)
         self.assertEqual((project / "airbnb.duckdb").read_bytes(), b"starting database")
 
     def test_dacomp_cfs_retains_partial_credit(self):
