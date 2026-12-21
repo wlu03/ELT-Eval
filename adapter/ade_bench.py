@@ -1,12 +1,21 @@
 """An ELT agent hook for ADE's original setup and evaluation harness."""
 
+import os
 import sys
+from dataclasses import replace
+import tempfile
 import time
+from contextlib import contextmanager
 from enum import Enum
+from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
-from runner import AGENTS, SOURCE, agent_defaults, agent_options, command, current_options, require, run_agent
+import worker_storage
+import repair_policy
+
+from runner import EXTRA, AGENTS, SOURCE, agent_defaults, agent_options, command, current_options, require, run_agent
 
 REPO = SOURCE / "ade-bench"
 
@@ -15,6 +24,13 @@ class ExternalAgent(Enum):
     # ADE uses .value for logging and plugin compatibility.
     SWE = "swe"
     OPENHANDS = "openhands"
+    SPIDER = "spider"
+    PI = "pi"
+    MINI_SWE = "mini-swe"
+    OPENCODE = "opencode"
+    CODEX_CLI = "codex-cli"
+    DEEP_AGENTS = "deep-agents"
+    MINIMAX_CODE = "minimax-code"
 
 
 def supported(task, db):
@@ -29,6 +45,15 @@ def tasks(db):
                   if supported(yaml.safe_load(path.read_text()), db))
 
 
+def effective_limits(resolved, db):
+    if os.getenv("ELT_EVAL_PROFILE") != "pilot1":
+        return resolved
+    seconds = resolved.test_execution
+    if db == "duckdb" and repair_policy.enabled():
+        seconds = max(seconds, repair_policy.ADE_MIN_TEST_SECONDS)
+    return replace(resolved, agent_execution=7200, test_execution=seconds)
+
+
 def failure_mode(result, modes):
     if result["finished"]:
         return modes.NONE
@@ -40,6 +65,54 @@ def failure_mode(result, modes):
     if any(token in detail for token in ("ratelimit", "rate_limit", "quota", "rate limit")):
         return modes.QUOTA_EXCEEDED
     return modes.UNKNOWN_AGENT_ERROR
+
+
+@contextmanager
+def worker_terminal(harness, db):
+    """Augment ADE's per-trial Compose file without modifying its source checkout."""
+    if db != "duckdb" or not worker_storage.enabled():
+        yield
+        return
+
+    start = harness.spin_up_terminal
+
+    @contextmanager
+    def with_storage(**kwargs):
+        if repair_policy.enabled():
+            # tmux writes this bind-mounted file as root. Keep it writable by ADE.
+            session_logs = kwargs["sessions_path"]
+            session_logs.mkdir(exist_ok=True, parents=True)
+            (session_logs / "agent.log").touch(mode=0o600, exist_ok=False)
+        config = yaml.safe_load(kwargs["docker_compose_path"].read_text())
+        client = config["services"]["client"]
+        # Only the exact, shared DuckDB Dockerfile is eligible for reuse.
+        image = os.getenv("ELT_EVAL_ADE_IMAGE")
+        if image and kwargs["docker_compose_path"].resolve() == (
+            REPO / "shared/defaults/docker-compose-duckdb-dbt.yaml"
+        ).resolve():
+            if client["build"] != {"context": "${T_BENCH_REPO_ROOT}",
+                                   "dockerfile": "docker/base/Dockerfile.duckdb-dbt"}:
+                raise RuntimeError("ADE base recipe changed")
+            del client["build"]
+            client.update(image=image, pull_policy="never")
+            kwargs["no_rebuild"] = True
+        if parent := worker_storage.worker_slice():
+            client["cgroup_parent"] = parent
+        with worker_storage.worker_volumes(("/app", "/tmp", "/seeds")) as volumes:
+            for target, name in volumes.items():
+                key = "worker_" + target[1:]
+                config.setdefault("volumes", {})[key] = {"external": True, "name": name}
+                client.setdefault("volumes", []).append(f"{key}:{target}")
+            with tempfile.TemporaryDirectory(prefix="ade-compose-") as tmp:
+                path = Path(tmp) / "compose.yaml"
+                path.write_text(yaml.safe_dump(config))
+                kwargs["docker_compose_path"] = path
+                with start(**kwargs) as terminal:
+                    yield terminal
+
+    # ADE runs each trial in a worker thread. The adapter process handles only this run.
+    with patch.object(harness, "spin_up_terminal", with_storage):
+        yield
 
 
 def run(task_id, output, model, db):
@@ -56,12 +129,13 @@ def run(task_id, output, model, db):
     from ade_bench.agents.agent_factory import AgentFactory
     from ade_bench.agents.agent_name import AgentName
     from ade_bench.agents.base_agent import AgentResult, BaseAgent
-    from ade_bench.harness import Harness
+    from ade_bench import harness
     from ade_bench.harness_models import FailureMode
     from ade_bench.utils.timeout_manager import TimeoutManager
 
     options = current_options()
     identity = {
+        **{h: ExternalAgent(h) for h in EXTRA},
         "codex": AgentName.OPENAI_CODEX, "claude": AgentName.CLAUDE_CODE,
         "swe": ExternalAgent.SWE, "openhands": ExternalAgent.OPENHANDS,
     }[options.agent]
@@ -107,8 +181,17 @@ def run(task_id, output, model, db):
         def get_agent(self, **kwargs):
             return ELTAgent(**kwargs)
 
-    with chdir(REPO):
-        native = Harness(
+    # Match the agent time limit in both the adapter and ADE's outer timer.
+    # Keep longer task-specific deadlines. Change only the repair cohort.
+    native_limits = TimeoutManager.get_timeouts_for_task
+
+    def adjusted_limits(task):
+        return effective_limits(native_limits(task), db)
+
+    with chdir(REPO), worker_terminal(harness, db), patch.object(
+        TimeoutManager, "get_timeouts_for_task", staticmethod(adjusted_limits)
+    ):
+        native = harness.Harness(
             dataset_path=REPO / "tasks", output_path=output, run_id="native",
             agent_factory=ELTFactory(), model_name=model,
             task_ids=[f"{task_id}.base"], db_type=db, project_type="dbt",

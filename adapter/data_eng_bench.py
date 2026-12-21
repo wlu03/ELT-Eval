@@ -4,6 +4,8 @@ import os
 import time
 from uuid import uuid4
 
+import worker_storage
+import repair_policy
 from runner import SOURCE, command, container, require, run_agent
 
 REPO = SOURCE / "data-eng-bench"
@@ -39,6 +41,41 @@ def resource_limits(environment, db):
     return limits
 
 
+def save_workspace(name, output):
+    """Freeze the isolated job while copying, then publish only a complete directory."""
+    target = output / "submission"
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(target)
+    staged = output / (".submission-" + uuid4().hex)
+    paused = False
+    try:
+        try:
+            command("docker", "pause", name, timeout=60)
+            paused = True
+        except (RuntimeError, OSError):
+            # A Docker CLI timeout can race a successful server-side pause.
+            state = command("docker", "inspect", "--format", "{{.State.Status}}",
+                            name, timeout=30).stdout.strip()
+            if state not in ("paused", "exited"):
+                raise
+            paused = state == "paused"
+        command("docker", "cp", f"{name}:/app", staged, timeout=300)
+        if not staged.is_dir() or staged.is_symlink():
+            raise RuntimeError("Incomplete /app copy")
+        staged.rename(target)
+        worker_storage.lifecycle("submission_saved", container=name)
+    except Exception:
+        worker_storage.retain_workspace()
+        worker_storage.lifecycle("submission_incomplete", container=name, staging=str(staged))
+        raise
+    finally:
+        if paused:
+            try:
+                command("docker", "unpause", name, timeout=30)
+            except (RuntimeError, OSError):
+                worker_storage.lifecycle("unpause_deferred", container=name)
+
+
 def run(task_id, output, model, db):
     import tomllib
 
@@ -55,18 +92,31 @@ def run(task_id, output, model, db):
         env.update({key: value for key, value in os.environ.items() if key.startswith("SNOWFLAKE_")})
     limits = resource_limits(environment, db)
     snapshot = f"elt-eval-submission:{uuid4().hex}" if db == "snowflake" else None
+    scratch = ("/app", "/tmp") if db == "duckdb" and worker_storage.enabled() else ()
     cleanup_done = False
     try:
-        with container(image, "/app", env=env, limits=limits) as name:
+        with container(image, "/app", env=env, limits=limits, scratch=scratch) as name:
             try:
                 initialize(name, environment.get("healthcheck"))
-                agent = run_agent(name, (task / "instruction.md").read_text(), "/app",
-                                   output, model, timeout=config["agent"].get("timeout_sec", 4000))
-                if not agent["finished"]:
-                    raise RuntimeError(f"Agent failed ({agent.get('exit_status') or 'unknown'}). See agent.json")
-                if not snapshot:
-                    command("docker", "stop", "-t", "1", name, timeout=30)
-                command("docker", "cp", f"{name}:/app", output / "submission", timeout=300)
+                preserve = bool(scratch and repair_policy.enabled())
+                try:
+                    agent = run_agent(name, (task / "instruction.md").read_text(), "/app",
+                                      output, model, timeout=config["agent"].get("timeout_sec", 4000))
+                    if not agent["finished"]:
+                        raise RuntimeError(f"Agent failed ({agent.get('exit_status') or 'unknown'}). See agent.json")
+                except Exception:
+                    if preserve:
+                        try:
+                            save_workspace(name, output)
+                        except Exception as error:
+                            worker_storage.lifecycle("partial_snapshot_failed", error=type(error).__name__)
+                    raise
+                if preserve:
+                    save_workspace(name, output)
+                else:
+                    if not snapshot:
+                        command("docker", "stop", "-t", "1", name, timeout=30)
+                    command("docker", "cp", f"{name}:/app", output / "submission", timeout=300)
                 if snapshot:
                     command("docker", "commit", name, snapshot, timeout=300)
             except BaseException:
@@ -75,12 +125,17 @@ def run(task_id, output, model, db):
                             check=False, timeout=120)
                     cleanup_done = True
                 raise
-        with container(snapshot or image, "/app" if snapshot else "/", limits=limits) as name:
+        with container(snapshot or image, "/app" if snapshot else "/", limits=limits,
+                       scratch=scratch, empty_app=True) as name:
             try:
                 if not snapshot:
                     # Preserve deletions while leaving the image's tools and tests intact.
-                    command("docker", "exec", name, "rm", "-rf", "/app", timeout=120)
-                    command("docker", "cp", output / "submission", f"{name}:/app", timeout=300)
+                    if scratch:
+                        # The new volume starts empty. /app itself is a mount point.
+                        command("docker", "cp", f"{output / 'submission'}/.", f"{name}:/app/", timeout=300)
+                    else:
+                        command("docker", "exec", name, "rm", "-rf", "/app", timeout=120)
+                        command("docker", "cp", output / "submission", f"{name}:/app", timeout=300)
                     initialize(name, None)
                 command("docker", "cp", task / "tests", f"{name}:/tests")
                 evaluated = command(
@@ -97,7 +152,8 @@ def run(task_id, output, model, db):
                 if reward == "1" and evaluated.returncode:
                     raise RuntimeError("Verifier exited with an error despite reward=1")
                 return {"status": "evaluated", "agent_finished": agent["finished"],
-                        "storage_limit_enforced": "--storage-opt" in limits,
+                        "storage_limit_enforced": None if scratch else "--storage-opt" in limits,
+                        "storage_limit_requested": "--storage-opt" in limits,
                         "native_reward": int(reward), "verifier_exit_code": evaluated.returncode}
             finally:
                 if db == "snowflake":

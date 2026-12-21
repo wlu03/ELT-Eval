@@ -1,6 +1,7 @@
 """Run an ELT-Bench agent against an external benchmark's native grader."""
 
 import argparse
+import json
 import importlib
 import os
 import traceback
@@ -8,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+import repair_policy
+from worker_storage import STORAGE_ENV, lifecycle_warnings
 from runner import AGENTS, ROOT, SOURCE, AgentOptions, agent_options, command, within, write_json
 from tinker_backend import tinker_model, tinker_tokenizer_model
 
@@ -33,6 +36,7 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--task", help="Original task ID, or taskall.")
     selection.add_argument("--list-tasks", action="store_true", help="Print task IDs without running an agent.")
+    parser.add_argument("--summarization", choices=("native","on","off"), default="native")
     parser.add_argument("--agent", choices=AGENTS, default="codex")
     parser.add_argument("--model", help="Provider model, tinker:BASE_MODEL, inkling-mini, or smoke-qwen.")
     parser.add_argument("--db", choices=["duckdb", "snowflake", "postgresql", "native"],
@@ -61,6 +65,14 @@ def main(argv=None):
 
     if not available:
         parser.error("No supported tasks found. Check the backend and benchmark setup.")
+    from runner import EXTRA
+    if args.agent in EXTRA and (args.db!="duckdb" or args.benchmark not in {"ade-bench","data-eng-bench","spider2-dbt"}):
+        parser.error("Additional adapters are limited to the three DuckDB suites")
+    if args.agent in EXTRA and not args.list_tasks and (not backend_model or args.summarization not in ("on", "off")):
+        parser.error("These adapters require explicit context settings and a Tinker checkpoint")
+    if args.summarization in ("on","off") and not backend_model:
+        parser.error("Shared summarization requires the Tinker model bridge")
+    os.environ["ELT_EVAL_SUMMARY"]=args.summarization
     if args.list_tasks:
         print("\n".join(available))
         return 0
@@ -71,19 +83,34 @@ def main(argv=None):
     else:
         parser.error(f"Unknown task or unsupported backend: {args.task} ({args.db})")
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
+    queue_id = os.environ.get("ELT_EVAL_QUEUE_ATTEMPT")
+    if queue_id is not None:
+        if args.summarization not in ("on","off") or args.db != "duckdb" or len(selected) != 1:
+            parser.error("Queue attempts require a single DuckDB task with explicit context settings")
+        run_id = within(ROOT / "runs" / args.benchmark, queue_id).name
     output = ROOT / "runs" / args.benchmark / run_id
     output.mkdir(parents=True)
     revisions = {}
     for repo in (SOURCE / "ELT-Bench", adapter.REPO):
         revisions[repo.name] = command("git", "-C", repo, "rev-parse", "HEAD").stdout.strip()
+    flags = (adapter.asset_flags(selected[0]) if queue_id and args.benchmark == "spider2-dbt"
+             and args.db == "duckdb" else {})
     write_json(output / "manifest.json", {
         "benchmark": args.benchmark, "tasks": selected, "db": args.db,
-        "requested_model": args.model, "source_revisions": revisions,
+        "worker_storage": os.environ.get(STORAGE_ENV),
+        "profile": os.environ.get("ELT_EVAL_PROFILE"),
+        "repairs": repair_policy.VERSION if repair_policy.enabled() else None,
+        "ade_min_test_seconds": repair_policy.ADE_MIN_TEST_SECONDS if (
+            repair_policy.enabled() and args.benchmark == "ade-bench") else None,
+        "agent_temperature": 1.0 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else 0.0,
+        "agent_timeout_s": 7200 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else None,
+        "summarization": args.summarization, "requested_model": args.model, "source_revisions": revisions,
         "agent": args.agent, "agent_implementation": AGENTS[args.agent],
         "tinker_model": backend_model, "max_turns": args.max_turns, "max_tokens": args.max_tokens,
         "tinker_renderer": os.environ.get("ELT_EVAL_TINKER_RENDERER") if backend_model else None,
         "tinker_tokenizer_model": tinker_tokenizer_model(backend_model) if backend_model else None,
-        "grading_mode": "saved_prediction" if args.grade_prediction else "deferred" if args.defer_grading else "native",
+        "asset_flags": flags,
+        "grading_mode": "unavailable" if "missing_input" in flags else "deferred" if flags else "saved_prediction" if args.grade_prediction else "deferred" if args.defer_grading else "native",
     })
 
     summary = []
@@ -93,17 +120,31 @@ def main(argv=None):
         if attempt == output:
             raise ValueError("Invalid task ID")
         attempt.mkdir(parents=True)
+        if repair_policy.enabled():
+            os.environ["ELT_EVAL_LIFECYCLE"] = str(attempt / "lifecycle.jsonl")
+        if flags:
+            write_json(attempt / "asset_flags.json", flags)
         print(f"Running {args.benchmark}/{task_id}", flush=True)
         try:
             with agent_options(settings):
                 if args.grade_prediction:
                     result = adapter.grade_saved(task_id, args.grade_prediction.expanduser(), attempt, args.db)
+                elif flags:
+                    result = adapter.run(task_id, attempt, args.model, args.db, initial_flags=flags)
                 elif args.defer_grading:
                     result = adapter.run(task_id, attempt, args.model, args.db, defer_grading=True)
                 else:
                     result = adapter.run(task_id, attempt, args.model, args.db)
         except Exception:
             result = {"status": "error", "error": traceback.format_exc()}
+        if flags:
+            result.update(asset_flags=flags, score=None, native_result=None,
+                          grading_status="unavailable" if "missing_input" in flags else "deferred")
+        if repair_policy.enabled():
+            result["repairs"] = repair_policy.VERSION
+            warnings = lifecycle_warnings(attempt / "lifecycle.jsonl")
+            if warnings:
+                result["lifecycle_warnings"] = warnings
         result.update(benchmark=args.benchmark, task_id=task_id, db=args.db)
         write_json(attempt / "result.json", result)
         summary.append(result)

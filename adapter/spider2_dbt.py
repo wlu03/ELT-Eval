@@ -1,12 +1,14 @@
 """Spider's supplied dbt project -> native results_metadata.jsonl evaluation."""
 
 import json
+import os
 import re
 import runpy
 import shutil
 
 import yaml
 
+import repair_policy
 from runner import (
     SOURCE, RUNTIME_IMAGE, agent_defaults, command, container, current_agent, require, run_project, within,
 )
@@ -17,6 +19,13 @@ BENCH = REPO / "spider2-dbt"
 def tool_instructions():
     agent = current_agent()
     tools = {
+        "spider": "Use the Spider Bash, CreateFile and EditFile actions. Use Terminate for the filename.",
+        "pi": "Use bash, read, write and edit.",
+        "mini-swe": "Use the bash action and its native submission marker.",
+        "opencode": "Use shell, read, write and edit.",
+        "codex-cli": "Use exec_command for commands. Run /tmp/elt-submit once the file is ready.",
+        "deep-agents": "Use the filesystem and shell tools.",
+        "minimax-code": "Use the available shell and editing tools.",
         "codex": "Use shell for commands and apply_patch with absolute paths for edits.",
         "swe": "Use bash and the SWE editing tools.",
         "claude": "Use container_bash for commands and edits.",
@@ -24,6 +33,13 @@ def tool_instructions():
     }
     finish = ("Put only the DuckDB filename in the discussion for the submit call."
               if agent == "swe" else "Return only the DuckDB filename in your final response.")
+    if repair_policy.enabled():
+        if agent == "spider":
+            finish = "Pass only the existing DuckDB filename as the Terminate output."
+        elif agent in ("codex-cli", "mini-swe", "pi", "deep-agents", "opencode", "minimax-code"):
+            finish = "Record the existing DuckDB filename in /tmp/elt-eval-answer before finishing."
+        else:
+            finish += " Use the exact filename, without Markdown, explanation or any other text."
     return (f"Use actual tool calls for the Spider actions. {tools[agent]} "
             f"Use Python's duckdb library for LOCAL_DB_SQL. {finish} "
             "All native task requirements and restrictions remain in force.")
@@ -98,7 +114,34 @@ def parse_score(stdout):
     return {"score": score, "correct": int(match[2]), "total": int(match[3])}
 
 
-def run(task_id, output, model, db):
+# Only these official project folders are eligible for an ungraded run.
+DEFERRED_GOLD = {
+    "airbnb002": "airbnb.duckdb",
+    "biketheft001": "biketheft.duckdb",
+    "gitcoin001": "gitcoin.duckdb",
+    "google_ads001": "google_ads.duckdb",
+}
+
+
+def deferred_files(task_id):
+    """Return the exact known optional assets, never a general missing-file bypass."""
+    if task_id not in DEFERRED_GOLD:
+        return {}
+    name = DEFERRED_GOLD[task_id]
+    files = {"missing_reference": BENCH / "evaluation_suite/gold" / task_id / name}
+    if task_id == "gitcoin001":
+        files["missing_input"] = BENCH / "examples" / task_id / name
+    return files
+
+
+def asset_flags(task_id):
+    if (os.getenv("ELT_EVAL_PROFILE") != "pilot1"
+            or os.getenv("ELT_EVAL_UNGRADED_SPIDER") != task_id):
+        return {}
+    return {flag: str(path.resolve()) for flag, path in deferred_files(task_id).items() if not path.is_file()}
+
+
+def run(task_id, output, model, db, *, initial_flags=None):
     if task_id not in tasks(db):
         raise ValueError(f"Unsupported Spider task/backend: {task_id}/{db}")
     project = BENCH / "examples" / task_id
@@ -112,7 +155,10 @@ def run(task_id, output, model, db):
     if target["type"] != "duckdb":
         raise ValueError("Only the native DuckDB variant is supported for Spider 2.0-DBT")
     database = target["path"]
-    require(within(project, database))
+    flags = asset_flags(task_id) if initial_flags is None else initial_flags
+    start = within(project, database)
+    if str(start) != flags.get("missing_input"):
+        require(start)
 
     gold_record = next(row for row in records(suite / "gold/spider2_eval.jsonl")
                        if row["instance_id"] == task_id)
@@ -124,7 +170,9 @@ def run(task_id, output, model, db):
             raise ValueError(f"Unsupported Spider submission type: {comparison['func']}")
         files = comparison["parameters"]["gold"]
         for filename in ([files] if isinstance(files, str) else files):
-            require(within(suite / "gold" / task_id, filename))
+            reference = within(suite / "gold" / task_id, filename)
+            if str(reference) != flags.get("missing_reference"):
+                require(reference)
 
     workspace, agent = run_project(project, task_id, native_prompt(task), output, model,
                            extra_instructions=tool_instructions())
@@ -133,6 +181,12 @@ def run(task_id, output, model, db):
     submission = output / "submission"
     metadata = submission_metadata(task_id, workspace, agent.get("result"))
     (submission / "results_metadata.jsonl").write_text(json.dumps(metadata) + "\n")
+
+    if flags:
+        # Keep a real submission and trace. Never run the grader with absent files.
+        return dict(status="ungraded", agent_finished=True, native_result=None, score=None,
+                    asset_flags=flags, grading_status="unavailable" if "missing_input" in flags
+                    else "deferred")
 
     # Expose only the selected gold files to the grader.
     gold = output / "gold"

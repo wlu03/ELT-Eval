@@ -1,5 +1,5 @@
-/source/
-/runs/
+/source
+/runs
 /.venv/
 __pycache__/
 *.pyc
