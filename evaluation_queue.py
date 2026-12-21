@@ -14,6 +14,8 @@ import uuid
 
 import yaml
 
+import repair_policy
+
 from worker_storage import CLEANER, prepare_storage
 
 from adapter import ade_bench as ade
@@ -70,6 +72,9 @@ if PILOT1:
         agent_finish="native (no explicit-finish intervention)", agent_feedback=False,
         summary_temperature=None, summary_threshold=None, summary_max_tokens=None,
         ade_image="ade-bench__analytics_engineering004__client@sha256:de40ff347ac243ea8029f821a50069a4f5f4b47c262b09016938e522596beee2",
+        repairs=repair_policy.VERSION,
+        ade_min_test_seconds=repair_policy.ADE_MIN_TEST_SECONDS,
+        spider_actions="native actions with structured arguments and text fallback",
     )
 
 
@@ -364,6 +369,8 @@ def claim(cx, manifest):
 
 def dispatch_one():
     """Explicit CLI invocation only. Native failures count as evaluated, infrastructure errors are retained."""
+    if PILOT1 and (DIR / "control/pause").exists():
+        raise RuntimeError("Queue is paused")
     manifest = json.loads((DIR / "manifest.json").read_text())
     verify_sources(manifest)
     from tinker_backend import _environment
@@ -398,7 +405,7 @@ def dispatch_one():
     )
     if PILOT1:
         env.update(ELT_EVAL_PROFILE="pilot1", ELT_EVAL_ADE_IMAGE=CONFIG["ade_image"],
-                   ELT_EVAL_HARNESS=job["harness"])
+                   ELT_EVAL_HARNESS=job["harness"], ELT_EVAL_REPAIRS=CONFIG["repairs"])
         if job.get("optional_files"):
             env["ELT_EVAL_UNGRADED_SPIDER"] = job["task"]
     argv = [sys.executable, "-B", *job["argv"]]

@@ -8,6 +8,7 @@ import shutil
 
 import yaml
 
+import repair_policy
 from runner import (
     SOURCE, RUNTIME_IMAGE, agent_defaults, command, container, current_agent, require, run_project, within,
 )
@@ -32,6 +33,13 @@ def tool_instructions():
     }
     finish = ("Put only the DuckDB filename in the discussion for the submit call."
               if agent == "swe" else "Return only the DuckDB filename in your final response.")
+    if repair_policy.enabled():
+        if agent == "spider":
+            finish = "Pass only the existing DuckDB filename as the Terminate output."
+        elif agent in ("codex-cli", "mini-swe", "pi", "deep-agents", "opencode", "minimax-code"):
+            finish = "Record the existing DuckDB filename in /tmp/elt-eval-answer before finishing."
+        else:
+            finish += " Use the exact filename, without Markdown, explanation or any other text."
     return (f"Use actual tool calls for the Spider actions. {tools[agent]} "
             f"Use Python's duckdb library for LOCAL_DB_SQL. {finish} "
             "All native task requirements and restrictions remain in force.")

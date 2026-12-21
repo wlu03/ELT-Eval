@@ -1,6 +1,7 @@
 """Run an ELT-Bench agent against an external benchmark's native grader."""
 
 import argparse
+import json
 import importlib
 import os
 import traceback
@@ -8,7 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from worker_storage import STORAGE_ENV
+import repair_policy
+from worker_storage import STORAGE_ENV, lifecycle_warnings
 from runner import AGENTS, ROOT, SOURCE, AgentOptions, agent_options, command, within, write_json
 from tinker_backend import tinker_model, tinker_tokenizer_model
 
@@ -97,6 +99,9 @@ def main(argv=None):
         "benchmark": args.benchmark, "tasks": selected, "db": args.db,
         "worker_storage": os.environ.get(STORAGE_ENV),
         "profile": os.environ.get("ELT_EVAL_PROFILE"),
+        "repairs": repair_policy.VERSION if repair_policy.enabled() else None,
+        "ade_min_test_seconds": repair_policy.ADE_MIN_TEST_SECONDS if (
+            repair_policy.enabled() and args.benchmark == "ade-bench") else None,
         "agent_temperature": 1.0 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else 0.0,
         "agent_timeout_s": 7200 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else None,
         "summarization": args.summarization, "requested_model": args.model, "source_revisions": revisions,
@@ -115,6 +120,8 @@ def main(argv=None):
         if attempt == output:
             raise ValueError("Invalid task ID")
         attempt.mkdir(parents=True)
+        if repair_policy.enabled():
+            os.environ["ELT_EVAL_LIFECYCLE"] = str(attempt / "lifecycle.jsonl")
         if flags:
             write_json(attempt / "asset_flags.json", flags)
         print(f"Running {args.benchmark}/{task_id}", flush=True)
@@ -133,6 +140,11 @@ def main(argv=None):
         if flags:
             result.update(asset_flags=flags, score=None, native_result=None,
                           grading_status="unavailable" if "missing_input" in flags else "deferred")
+        if repair_policy.enabled():
+            result["repairs"] = repair_policy.VERSION
+            warnings = lifecycle_warnings(attempt / "lifecycle.jsonl")
+            if warnings:
+                result["lifecycle_warnings"] = warnings
         result.update(benchmark=args.benchmark, task_id=task_id, db=args.db)
         write_json(attempt / "result.json", result)
         summary.append(result)

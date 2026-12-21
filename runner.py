@@ -19,6 +19,8 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 from uuid import uuid4
 
+import repair_policy
+import worker_storage
 from worker_storage import worker_slice, worker_volumes
 from tinker_backend import FORMAT_ERROR_TOOL, model_endpoint, model_usage, tinker_model
 
@@ -77,7 +79,10 @@ def command(*args, cwd=None, log=None, check=True, timeout=None, input=None):
         )
     except subprocess.TimeoutExpired as exc:
         if log:
-            Path(log).write_text(f"Command timed out after {timeout}s.\n")
+            def partial(v):
+                return v.decode(errors="replace") if isinstance(v, bytes) else (v or "")
+            Path(log).write_text(partial(exc.stdout) + partial(exc.stderr)
+                                 + f"\nCommand timed out after {timeout}s.\n")
         raise RuntimeError(f"Command timed out after {timeout}s; see {log}") from exc
     if log:
         Path(log).write_text(result.stdout + result.stderr)
@@ -165,7 +170,10 @@ def container(image, workdir, mounts=(), env=None, limits=(), *, scratch=("/tmp"
             command(*args, image, "infinity", timeout=900 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else 300)
             yield name
         finally:
-            command("docker", "rm", "-f", name, check=False, timeout=60)
+            if repair_policy.enabled():
+                worker_storage.release("container", name)
+            else:
+                command("docker", "rm", "-f", name, check=False, timeout=60)
 
 
 @cache

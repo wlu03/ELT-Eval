@@ -13,6 +13,7 @@ from unittest.mock import patch
 import yaml
 
 import worker_storage
+import repair_policy
 
 from runner import EXTRA, AGENTS, SOURCE, agent_defaults, agent_options, command, current_options, require, run_agent
 
@@ -44,6 +45,15 @@ def tasks(db):
                   if supported(yaml.safe_load(path.read_text()), db))
 
 
+def effective_limits(resolved, db):
+    if os.getenv("ELT_EVAL_PROFILE") != "pilot1":
+        return resolved
+    seconds = resolved.test_execution
+    if db == "duckdb" and repair_policy.enabled():
+        seconds = max(seconds, repair_policy.ADE_MIN_TEST_SECONDS)
+    return replace(resolved, agent_execution=7200, test_execution=seconds)
+
+
 def failure_mode(result, modes):
     if result["finished"]:
         return modes.NONE
@@ -68,6 +78,11 @@ def worker_terminal(harness, db):
 
     @contextmanager
     def with_storage(**kwargs):
+        if repair_policy.enabled():
+            # tmux writes this bind-mounted file as root. Keep it writable by ADE.
+            session_logs = kwargs["sessions_path"]
+            session_logs.mkdir(exist_ok=True, parents=True)
+            (session_logs / "agent.log").touch(mode=0o600, exist_ok=False)
         config = yaml.safe_load(kwargs["docker_compose_path"].read_text())
         client = config["services"]["client"]
         # Only the exact, shared DuckDB Dockerfile is eligible for reuse.
@@ -167,14 +182,11 @@ def run(task_id, output, model, db):
             return ELTAgent(**kwargs)
 
     # Match the agent time limit in both the adapter and ADE's outer timer.
-    # Leave per-task setup, cleanup and grader limits untouched.
+    # Keep longer task-specific deadlines. Change only the repair cohort.
     native_limits = TimeoutManager.get_timeouts_for_task
 
     def adjusted_limits(task):
-        resolved = native_limits(task)
-        if os.getenv("ELT_EVAL_PROFILE") == "pilot1":
-            return replace(resolved, agent_execution=7200)
-        return resolved
+        return effective_limits(native_limits(task), db)
 
     with chdir(REPO), worker_terminal(harness, db), patch.object(
         TimeoutManager, "get_timeouts_for_task", staticmethod(adjusted_limits)

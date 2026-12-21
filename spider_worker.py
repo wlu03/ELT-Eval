@@ -7,10 +7,15 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
+from spider_actions import GUIDANCE, TOOLS, action_args
+
 cfg = json.load(sys.stdin)
+structured = cfg.get("structured_actions", False)
 
 
 def call(args):
+    if structured:
+        args = dict(args, tools=TOOLS, tool_choice="auto", parallel_tool_calls=False)
     r = urllib.request.Request(
         cfg["url"] + "/chat/completions",
         data=json.dumps(args).encode(),
@@ -18,12 +23,35 @@ def call(args):
     )
     with urllib.request.urlopen(r, timeout=300) as res:
         reply = json.load(res)["choices"][0]["message"]
-        return True, reply.get("content", ""), 0
+        if structured and reply.get("tool_calls"):
+            try:
+                action_name, params = action_args(reply["tool_calls"])
+            except ValueError:
+                # Follow Spider's existing parse-failure path without executing partial text.
+                return True, "", 0
+            action = supported[action_name](**params)
+            agent.next_action = action
+            return True, f"Action: {action}", 0
+        return True, reply.get("content") or "", 0
 
 
 sys.modules["spider_agent.agent.models"] = SimpleNamespace(call_llm=call)
 sys.path.insert(0, cfg["source"])
 from spider_agent.agent.agents import Bash, CreateFile, EditFile, PromptAgent, Terminate
+
+
+supported = {cls.__name__: cls for cls in (Bash, CreateFile, EditFile, Terminate)}
+
+
+class SpiderAgent(PromptAgent):
+    next_action = None
+
+    def parse_action(self, output):
+        if self.next_action is None:
+            return super().parse_action(output)
+        # Preserve multiline code and quotes without parsing a formatted repr.
+        action, self.next_action = self.next_action, None
+        return action
 
 
 class Env:
@@ -59,7 +87,7 @@ class Env:
         return obs, False
 
 
-agent = PromptAgent(
+agent = SpiderAgent(
     model="elt-inkling", max_tokens=cfg["max_tokens"], max_steps=cfg["max_turns"], max_memory_length=25
 )
 agent.work_dir = cfg["cwd"]
@@ -73,6 +101,8 @@ agent.system_message = (
     + "\n"
     + cfg["prompt"]
 )
+if structured:
+    agent.system_message = cfg["prompt"] + "\n\nWorking directory: " + cfg["cwd"] + "\n" + GUIDANCE
 agent.history_messages[0]["content"][0]["text"] = agent.system_message
 done, answer = agent.run()
 print(json.dumps(dict(finished=done, result=answer, exit_status="submitted" if done else "incomplete")))

@@ -8,6 +8,8 @@ from dataclasses import replace
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+import repair_policy
+
 ROOT = Path(__file__).resolve().parent
 INKLING_MINI = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 TINKER_ALIASES = {
@@ -186,6 +188,12 @@ def _pilot_reply(request, renderer, sample, length, complete, harness, trace):
     trace.response(message, sample.stop_reason)
     if not termination.is_clean or message.get("unparsed_tool_calls"):
         return None
+    if repair_policy.enabled() and harness == "spider" and message.get("tool_calls"):
+        from spider_actions import action_args
+        try:
+            action_args([item.model_dump() for item in message["tool_calls"]])
+        except ValueError:
+            return None
     normalize_native_calls(request, message)
     try:
         return complete(request, message, length, len(sample.tokens),
@@ -202,6 +210,9 @@ def _pilot_correction(request, truncated, renderer, budget, trace):
             if truncated else
             ("Your previous response could not be parsed. No tool call ran. "
              "Send the next tool call with complete, valid JSON, including every closing brace."))
+    if repair_policy.enabled() and os.getenv("ELT_EVAL_HARNESS") == "spider":
+        from spider_actions import GUIDANCE
+        text += " " + GUIDANCE
     correction = dict(role="user", content=text)
     trace.begin({"correction": correction}, "format_retry", False, None)
     return replace(request, messages=[*request.messages, correction]).render(
@@ -239,6 +250,8 @@ async def _serve(config):
     settings = dict(model=model, renderer=renderer_name, temperature=temperature, max_tokens=config["max_tokens"],
                     input_budget=budget, summarization=config.get("summarization"), max_turns=config["turns"],
                     harness=os.getenv("ELT_EVAL_HARNESS"), explicit_finish=False)
+    if repair_policy.enabled():
+        settings.update(repairs=repair_policy.VERSION, structured_spider=settings["harness"] == "spider")
     Path(config["usage_log"]).with_name("sampler_settings.json").write_text(json.dumps(settings,indent=2))
     trace.emit("trajectory",stage="settings", **settings)
     await bridge.start()

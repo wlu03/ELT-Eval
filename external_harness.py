@@ -12,6 +12,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import repair_policy
+import worker_storage
 from tinker_backend import model_endpoint, model_usage
 
 HERE = Path(__file__).resolve().parent
@@ -129,19 +131,20 @@ def runtime(name, agent):
                 raise RuntimeError("Failed to stage pinned client")
         yield root
     finally:
-        subprocess.run(
-            [
-                "docker",
-                "exec",
-                name,
-                "python3",
-                "-c",
-                "import shutil,sys;shutil.rmtree(sys.argv[1])",
-                root,
-            ],
-            timeout=90,
-            check=False,
-        )
+        # Isolated short-lived client directories never enter /app or /workspace.
+        # Keep primary exceptions and successful receipts even if removal times out.
+        try:
+            cleaned = subprocess.run(
+                ["docker", "exec", name, "python3", "-c",
+                 "import shutil,sys;shutil.rmtree(sys.argv[1])", root],
+                timeout=90, check=False, capture_output=True,
+            )
+            if cleaned.returncode and repair_policy.enabled():
+                worker_storage.lifecycle("client_cleanup_deferred", container=name)
+        except (OSError, subprocess.TimeoutExpired):
+            if not repair_policy.enabled():
+                raise
+            worker_storage.lifecycle("client_cleanup_deferred", container=name)
 
 
 def send(endpoint, event):
@@ -222,6 +225,7 @@ def run_spider(cfg, endpoint, output):
         token=endpoint["token"],
         source=str(BASE / "agents/spider-agent"),
         log=str(output / "spider_actions.jsonl"),
+        structured_actions=repair_policy.enabled(),
     )
     worker = BASE / ".state/workers/bin/python"
     with (output / "client.err").open("w") as err:
