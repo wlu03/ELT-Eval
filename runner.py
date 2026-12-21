@@ -7,7 +7,6 @@ import importlib.util
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -16,6 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -23,6 +23,7 @@ import repair_policy
 import worker_storage
 from worker_storage import worker_slice, worker_volumes
 from tinker_backend import FORMAT_ERROR_TOOL, model_endpoint, model_usage, tinker_model
+from workspaces import copy_workspace
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "source"
@@ -193,6 +194,13 @@ def elt_runner(agent="codex"):
 
 
 def agent_defaults():
+    # The separate OpenHands environment intentionally has no Codex SDK.
+    # Fetching a task's native turn budget must work in that interpreter too.
+    if current_agent() in {"claude", "openhands"}:
+        from sdk_backend import DEFAULT_MODELS, DEFAULT_TURNS
+
+        return SimpleNamespace(model=DEFAULT_MODELS[current_agent()],
+                               max_turns=current_options().max_turns or DEFAULT_TURNS)
     with patch.object(sys, "argv", ["elt-agent"]):
         defaults = elt_runner().parse_args()
     if _OPTIONS.get().max_turns is not None:
@@ -303,6 +311,87 @@ def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
     return asyncio.run(execute())
 
 
+def _pilot_instructions(agent, workdir, roots, protected, extra_instructions, tinker):
+    """Preserve the existing Pilot 1 prompts for comparisons with saved attempts."""
+    if agent in {"claude", "openhands"}:
+        system = (
+            f"You are a data engineer. Use container_bash for inspection, edits, and verification "
+            f"inside the benchmark container. Each command starts in {workdir}. "
+            f"Keep edits under {', '.join(map(str, roots))}. Follow the native task instructions."
+        )
+        if protected:
+            system += "\nProtected paths: " + ", ".join(map(str, protected))
+        if extra_instructions:
+            system += "\n\n" + extra_instructions
+        return system
+    if agent == "swe":
+        system = (
+            "You are a data engineer working inside the task's container. Follow the native task "
+            "instructions and restrictions. Use one tool call per response and wait for its result. "
+            f"Your working directory is {workdir}. Edit files under {', '.join(map(str, roots))}. "
+            "Use the submit tool to finish so the benchmark can grade the workspace."
+        )
+        if protected:
+            system += "\nProtected paths " + ", ".join(map(str, protected))
+        if extra_instructions:
+            system += "\n\n" + extra_instructions
+        return system
+    if agent != "codex":
+        raise ValueError(f"Unsupported container client {agent!r}")
+    system = (
+        "You are a data engineer skilled in databases, SQL, and building ELT pipelines.\n"
+        f"Your working directory is {workdir}. Your shell and apply_patch tools "
+        "execute inside this task's container.\n"
+        f"Permitted file-edit roots: {', '.join(map(str, roots))}.\n"
+        "Follow the original task instructions and restrictions. Use shell for "
+        "inspection and execution and apply_patch for file edits.\n"
+        "Use absolute paths with apply_patch. Read applicable AGENTS.md and "
+        "other project instruction files before editing.\n"
+        "First, briefly state what you are going to do next. Then issue the tool "
+        "call and wait for its result before continuing."
+    )
+    if protected:
+        system += "\nDo not modify: " + ", ".join(map(str, protected))
+    if extra_instructions:
+        system += "\n\n" + extra_instructions
+
+    if tinker:
+        system += (
+            "\n\nPass shell commands as a JSON array of command strings. "
+            "To create a file with apply_patch, pass a diff string with a + at the start of each line. "
+            "Use your tools to carry out and verify the work before reporting the result."
+        )
+    return system
+
+
+def container_instructions(agent, workdir, roots, protected, extra="", *, tinker=False):
+    """Give every container client the same task scope and project rules."""
+    if os.getenv("ELT_EVAL_PROFILE") == "pilot1":
+        return _pilot_instructions(agent, workdir, roots, protected, extra, tinker)
+    scope = (
+        "You are a data engineer. Follow the task rules and read applicable AGENTS.md files "
+        f"before editing. Start in {workdir}. Edit only under {', '.join(map(str, roots))}."
+    )
+    if protected:
+        scope += " Do not modify " + ", ".join(map(str, protected)) + "."
+    if agent == "swe":
+        tools = ("Use one tool call per response and wait for its result. Verify your work, "
+                 "then finish with the submit tool.")
+    elif agent == "codex":
+        tools = ("Use shell for inspection and execution and apply_patch with absolute paths "
+                 "for edits. Verify your work before finishing.")
+        if tinker:
+            tools += (" Pass shell commands as a JSON array of command strings. "
+                      "To create a file with apply_patch, start each diff line with +.")
+    elif agent in {"claude", "openhands"}:
+        shell = "mcp__elt__container_bash" if agent == "claude" else "container_bash"
+        tools = (f"Use {shell} with command_text for inspection, edits and execution. "
+                 f"Each command starts in {workdir}. Verify your work before finishing.")
+    else:
+        raise ValueError(f"Unsupported container client {agent!r}")
+    return scope + " " + tools + ("\n\n" + extra if extra else "")
+
+
 def run_agent(container_name, prompt, workdir, output, model=None,
               timeout=4000, protected=(), writable_roots=None, extra_instructions=""):
     """Use ELT's model loop/tools inside an already initialized container."""
@@ -337,15 +426,7 @@ def run_agent(container_name, prompt, workdir, output, model=None,
                 body = body[:6000] + "\n[Shell output truncated]\n" + body[-6000:]
             return body
 
-        system = (
-            f"You are a data engineer. Use container_bash for inspection, edits, and verification "
-            f"inside the benchmark container. Each command starts in {workdir}. "
-            f"Keep edits under {', '.join(map(str, roots))}. Follow the native task instructions."
-        )
-        if protected:
-            system += "\nProtected paths: " + ", ".join(map(str, protected))
-        if extra_instructions:
-            system += "\n\n" + extra_instructions
+        system = container_instructions(agent, workdir, roots, protected, extra_instructions)
         return run_sdk_tools(agent, prompt, system, output, model, [container_bash],
                              options=_OPTIONS.get(), timeout=timeout)
 
@@ -365,30 +446,8 @@ def run_agent(container_name, prompt, workdir, output, model=None,
             return f"Task-protected path: {path}"
         return None
 
-    system = (
-        "You are a data engineer skilled in databases, SQL, and building ELT pipelines.\n"
-        f"Your working directory is {workdir}. Your shell and apply_patch tools "
-        "execute inside this task's container.\n"
-        f"Permitted file-edit roots: {', '.join(map(str, roots))}.\n"
-        "Follow the original task instructions and restrictions. Use shell for "
-        "inspection and execution and apply_patch for file edits.\n"
-        "Use absolute paths with apply_patch. Read applicable AGENTS.md and "
-        "other project instruction files before editing.\n"
-        "First, briefly state what you are going to do next. Then issue the tool "
-        "call and wait for its result before continuing."
-    )
-    if protected:
-        system += "\nDo not modify: " + ", ".join(map(str, protected))
-    if extra_instructions:
-        system += "\n\n" + extra_instructions
-
     tinker = tinker_model(model)
-    if tinker:
-        system += (
-            "\n\nPass shell commands as a JSON array of command strings. "
-            "To create a file with apply_patch, pass a diff string with a + at the start of each line. "
-            "Use your tools to carry out and verify the work before reporting the result."
-        )
+    system = container_instructions(agent, workdir, roots, protected, extra_instructions, tinker=tinker)
 
     # The source module's tools resolve these globals at call time. Serialize
     # sessions and restore them afterward; never invoke its ELT setup/main().
@@ -406,7 +465,7 @@ def run_agent(container_name, prompt, workdir, output, model=None,
 def run_project(project, task_id, prompt, output, model, protected=(), extra_instructions=""):
     build_runtime()
     workspace = output / "submission" / task_id
-    shutil.copytree(require(project), workspace)  # Never merge with an old attempt.
+    copy_workspace(require(project), workspace)
     mounts = [(workspace, "/workspace", False)]
     for relative in protected:
         mounts.append((require(within(project, relative)), f"/workspace/{relative}", True))

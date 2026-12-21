@@ -1,0 +1,13 @@
+{
+  "through_utc": "2026-12-05T00:00:00+00:00",
+  "benchmarks": 10,
+  "logs": 384,
+  "completed_logs": 375,
+  "mini_histories": 374,
+  "requests": 14352,
+  "input_tokens": 299228320,
+  "output_tokens": 6604481,
+  "length_stops": 466,
+  "median_requests": 22.5,
+  "p90_requests": 100
+}

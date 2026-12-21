@@ -1,0 +1,34 @@
+{
+  "codex": {
+    "protocol": "responses",
+    "prompt_sha256": "b6312324e8e02871143b15213bed84542f8a363ee4a8d524b144df549da0fa9e",
+    "system_sha256": "e67af98049d798767ec4b03bf2bddcef08607b943277bcc574534dd8c9b0ee92",
+    "system_bytes": 740,
+    "calls": 2,
+    "tool": "shell"
+  },
+  "swe": {
+    "protocol": "chat",
+    "prompt_sha256": "b6312324e8e02871143b15213bed84542f8a363ee4a8d524b144df549da0fa9e",
+    "system_sha256": "164c5cf8b5595d84aa29c530ce43aa15aaa382776373c1f6cc834391b0e0d534",
+    "system_bytes": 605,
+    "calls": 2,
+    "tool": "bash"
+  },
+  "claude": {
+    "protocol": "messages",
+    "prompt_sha256": "b6312324e8e02871143b15213bed84542f8a363ee4a8d524b144df549da0fa9e",
+    "system_sha256": "2faefa603d11111d38ea5b795f4642bbe1c1f62795b4f781128e1921336eb7d0",
+    "system_bytes": 684,
+    "calls": 2,
+    "tool": "mcp__elt__container_bash"
+  },
+  "openhands": {
+    "protocol": "responses",
+    "prompt_sha256": "b6312324e8e02871143b15213bed84542f8a363ee4a8d524b144df549da0fa9e",
+    "system_sha256": "bfbead44daaf3427e1457dc40ba73744409be690d674a92a6594b973227f2a12",
+    "system_bytes": 644,
+    "calls": 2,
+    "tool": "container_bash"
+  }
+}

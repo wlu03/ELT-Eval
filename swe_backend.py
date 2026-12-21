@@ -1,65 +1,48 @@
 """Attach the ELT-Bench SWE-agent loop to a benchmark's own task container."""
 
 import asyncio
+import hashlib
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
-from contextlib import suppress
-from functools import cache
+from contextlib import closing, nullcontext, suppress
 from pathlib import Path
 
-from tinker_backend import model_endpoint, model_usage
+import swe_tools
+from tinker_backend import environment_root, model_endpoint, model_usage
 
-PYTHON38_FLAKE8 = "7.1.2"
-DEFAULT_FLAKE8 = "7.3.0"
+# Only replace the exact attempt-zero writer shipped in our native SWE checkout.
+NATIVE_SAVE_SHA256 = "cc4f7154d958001c92c6f1fa9464f4bd897d04d34fc20c88b4b51b9af1ecce87"
 
 
-@cache
-def _lint_wheels():
-    """SWE's editor installs flake8 even in a network-isolated task."""
+def _checkpoint_writer(agent):
+    """Share the Tinker checkout's atomic writer for this agent instance only."""
     import importlib.util
-    env = os.environ.copy()
-    if importlib.util.find_spec("pip") is None:
-        # The study's isolated Python ships pip as a wheel, without installing it.
-        import ensurepip
-        wheel = next((Path(ensurepip.__file__).parent / "_bundled").glob("pip-*.whl"))
-        env["PYTHONPATH"] = str(wheel)
-    folder = tempfile.TemporaryDirectory(prefix="elt-eval-swe-wheels-")
+    import inspect
+    from types import MethodType
+    from unittest.mock import patch
+
+    path = environment_root() / "agents/SWE-agent/sweagent/agent/checkpoint.py"
+    if not path.is_file():
+        return nullcontext()
     try:
-        # Keep each wheel set separate for the older resolver on Python 3.8.
-        for python_version, flake8_version in (("3.8.10", PYTHON38_FLAKE8), ("3.9", DEFAULT_FLAKE8)):
-            subprocess.run([sys.executable, "-m", "pip", "download", "--disable-pip-version-check",
-                            "--only-binary=:all:", "--dest", str(Path(folder.name) / flake8_version),
-                            "--python-version", python_version, f"flake8=={flake8_version}"],
-                           check=True, timeout=90, capture_output=True, env=env)
-    except BaseException:
-        folder.cleanup()
-        raise
-    return folder
-
-
-def _upload_tree(container, source, destination):
-    # Extract as the container user, including in cap-dropped sandboxes where
-    # docker cp can leave host-owned files the agent cannot edit.
-    with tempfile.TemporaryFile() as staged:
-        with tarfile.open(fileobj=staged, mode="w") as archive:
-            archive.add(source, arcname=".")
-        staged.seek(0)
-        subprocess.run(["docker", "exec", container, "mkdir", "-p", "--", destination],
-                       check=True, timeout=30)
-        subprocess.run(["docker", "exec", "-i", container, "tar", "--no-same-owner",
-                        "--no-overwrite-dir", "-xf", "-", "-C", destination],
-                       stdin=staged, check=True, timeout=120)
+        source = inspect.getsource(agent.save_trajectory)
+        if hashlib.sha256(source.encode()).hexdigest() != NATIVE_SAVE_SHA256:
+            return nullcontext()
+        spec = importlib.util.spec_from_file_location("elt_checkpoint", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        writer = module.save_agent
+    except (AttributeError, ImportError, OSError, TypeError):
+        return nullcontext()
+    return patch.object(agent, "save_trajectory", MethodType(writer, agent))
 
 
 def run_swe(container, prompt, workdir, output, model, *, timeout, protected, roots,
             extra_instructions, options):
-    from runner import ROOT, SOURCE, write_json
+    from runner import ROOT, SOURCE, container_instructions, write_json
 
     root = SOURCE / "ELT-Bench/agents/SWE-agent"
     python = ROOT / os.environ.get("ELT_EVAL_SWE_PYTHON", str(root / ".venv/bin/python"))
@@ -67,19 +50,9 @@ def run_swe(container, prompt, workdir, output, model, *, timeout, protected, ro
         raise FileNotFoundError("Set ELT_EVAL_SWE_PYTHON to a Python with ELT-Bench SWE-agent dependencies")
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    wheelhouse = "/tmp/elt-eval-swe-wheels"
-    _upload_tree(container, _lint_wheels().name, wheelhouse)
+    wheelhouse = swe_tools.install_wheels(container)
     (output / "prompt.txt").write_text(prompt)
-    system = (
-        "You are a data engineer working inside the task's container. Follow the native task "
-        "instructions and restrictions. Use one tool call per response and wait for its result. "
-        f"Your working directory is {workdir}. Edit files under {', '.join(map(str, roots))}. "
-        "Use the submit tool to finish so the benchmark can grade the workspace."
-    )
-    if protected:
-        system += "\nProtected paths " + ", ".join(map(str, protected))
-    if extra_instructions:
-        system += "\n\n" + extra_instructions
+    system = container_instructions("swe", workdir, roots, protected, extra_instructions)
     (output / "system_prompt.txt").write_text(system)
 
     async def execute():
@@ -125,6 +98,7 @@ def _worker(spec):
     from swerex.deployment.local import LocalDeployment
     from swerex.exceptions import BashIncorrectSyntaxError, SessionExistsError
     from swerex.runtime import local
+    from swe_syntax import SyntaxChecks
     from swerex.runtime.abstract import (
         CreateBashSessionRequest, CreateBashSessionResponse, ReadFileResponse, UploadResponse,
         WriteFileResponse,
@@ -133,20 +107,18 @@ def _worker(spec):
 
     workdir = spec["workdir"]
     container = spec["container"]
+    bundles = swe_tools.BundleUploads(container, spec["wheelhouse"])
+    checks = SyntaxChecks(container, workdir)
     exec_base = ["docker", "exec", "--workdir", workdir]
 
     def docker_exec(*args, **kwargs):
         return subprocess.run([*exec_base, "-i", container, *args], check=True, **kwargs)
 
     def check_bash(command):
-        # This subprocess only parses syntax. It does not execute the agent's command.
-        # Include time for the Docker daemon to attach on the shared data volume.
-        syntax_timeout = 180 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else 15
-        result = subprocess.run([*exec_base, "-i", container, "bash", "-n"], input=command,
-                                capture_output=True, text=True, timeout=syntax_timeout)
-        if result.returncode:
-            raise BashIncorrectSyntaxError(result.stderr, extra_info={"bash_stdout": result.stdout,
-                                                                      "bash_stderr": result.stderr})
+        errors = checks.check(command)
+        if errors is not None:
+            stdout, stderr = errors
+            raise BashIncorrectSyntaxError(stderr, extra_info={"bash_stdout": stdout, "bash_stderr": stderr})
 
     class ContainerSession(local.BashSession):
         async def start(self):
@@ -157,6 +129,8 @@ def _worker(spec):
                 encoding="utf-8", codec_errors="backslashreplace", echo=False,
             )
             self.shell.expect_exact(self._ps1, timeout=self.request.startup_timeout)
+            # The local PTY has echo off and the prompt confirms stty has run in the task.
+            self._shell.delaybeforesend = None
             commands = ["elt_eval_image_path=$PATH"]
             for startup in ("/etc/profile", *self.request.startup_source):
                 path = shlex.quote(startup)
@@ -201,33 +175,8 @@ def _worker(spec):
 
         async def upload(self, request):
             source = Path(request.source_path)
-            if source.name in {"submit", "edit_replace"} and source.is_dir():
-                with tempfile.TemporaryDirectory(prefix="elt-eval-swe-tool-") as directory:
-                    bundle = Path(directory) / source.name
-                    shutil.copytree(source, bundle, symlinks=True)
-                    if source.name == "submit":
-                        # External graders consume the workspace itself.
-                        (bundle / "bin/submit").write_text(
-                            'printf "%s\\n" "<<SUBMISSION||" "Workspace submitted." "||SUBMISSION>>"\n'
-                        )
-                    else:
-                        path = bundle / "install.sh"
-                        script = path.read_text()
-                        if "pip install flake8" not in script:
-                            raise RuntimeError("The upstream SWE editor installer changed")
-                        select_version = (
-                            f'import sys; print("{PYTHON38_FLAKE8}" if sys.version_info < (3, 9) '
-                            f'else "{DEFAULT_FLAKE8}")'
-                        )
-                        install = (
-                            f"elt_eval_flake8_version=$(python -c {shlex.quote(select_version)}) &&\n"
-                            f'    python -m pip install --no-index --find-links "{spec["wheelhouse"]}/$elt_eval_flake8_version" '
-                            '"flake8==$elt_eval_flake8_version"'
-                        )
-                        path.write_text(script.replace("pip install flake8", install))
-                    _upload_tree(container, bundle, request.target_path)
-            elif source.is_dir():
-                _upload_tree(container, source, request.target_path)
+            if source.is_dir():
+                await bundles.upload(source, request.target_path)
             else:
                 docker_exec("bash", "-c", 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"',
                             "bash", request.target_path, input=source.read_bytes(), timeout=120)
@@ -298,7 +247,8 @@ def _worker(spec):
             (output / "agent.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
 
     run.add_hook(Recorder())
-    with patch.object(local, "_check_bash_command", check_bash):
+    writer = _checkpoint_writer(run.agent) if endpoint else nullcontext()
+    with closing(checks), patch.object(local, "_check_bash_command", check_bash), writer:
         try:
             run.run()
         finally:

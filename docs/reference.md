@@ -196,6 +196,24 @@ BIRD_CRITIC_PG_GOLD=/path/to/official-pg530.jsonl python run.py --benchmark bird
 
 `--agent codex` is the default. Expand an option for its dependencies.
 
+### Pilot 1 compatibility
+
+The DuckDB queue pairs all 11 harnesses with the same 231 tasks. It uses
+`inkling-mini`, 100 turns, a 65,536-token window, 10,240 reserved output tokens
+and `--summarization off`. The queue selects `ELT_EVAL_PROFILE=pilot1` and
+uses native stopping behavior. Preserve its worker environments and settings
+when comparing against earlier attempts.
+
+The four standalone clients share workspace instructions by default. Pilot 1
+keeps its original agent instructions, Spider filename handling, and 180-second
+SWE syntax timeout. The `native-repair-v1` policy also preserves completed
+submissions, extends the minimum ADE DuckDB grading timeout to 300 seconds
+and flags missing Spider assets for deferred grading.
+
+Use the [offline checks](../benchmarks/README.md) to compare setup and replay
+without starting the evaluation queue. These checks measure runtime overhead.
+Task success requires a separate benchmark evaluation.
+
 <details>
 <summary>SWE-agent · --agent swe</summary>
 
@@ -207,6 +225,16 @@ source/ELT-Bench/agents/SWE-agent/.venv/bin/pip install -e source/ELT-Bench/agen
 ```
 
 Set `ELT_EVAL_SWE_PYTHON` to reuse an existing interpreter with those dependencies.
+The first launch may need package-index access for the editor tools.
+Prepare the wheel cache before an offline run.
+
+```bash
+.venv/bin/python -c 'import swe_tools; swe_tools._lint_wheels()'
+```
+
+The launcher checks the archive digest before reusing files in
+`.state/swe-wheels/`. A missing or damaged archive triggers a fresh resolution.
+The cache contains only dependency wheels.
 
 </details>
 
@@ -214,17 +242,20 @@ Set `ELT_EVAL_SWE_PYTHON` to reuse an existing interpreter with those dependenci
 <summary>Claude and OpenHands · --agent claude or --agent openhands</summary>
 
 Claude and OpenHands use the ELT-Bench SDKs with tools bound to the benchmark's
-own environment. Install their optional dependencies in the ELT-Eval environment.
+own environment. Install Claude in the ELT-Eval environment. Use a separate
+Python 3.12 environment for OpenHands to isolate the SDK dependencies.
 
 ```bash
 pip install claude-agent-sdk==0.2.152
-pip install openhands-sdk==1.19.1 openhands-tools==1.19.1 \
-  'authlib<2' agent-client-protocol==0.12.1
+python3.12 -m venv .venv-openhands
+.venv-openhands/bin/python -m pip install -r requirements-openhands.txt
 ```
 
 Their Docker tasks use `container_bash` for file inspection, edits, and commands.
 Set `ELT_EVAL_CLAUDE_CLI` to select a Claude Code executable. The SDK's bundled
-CLI is used by default. OpenHands requires Python 3.12 or later.
+CLI is used by default. Claude sees the tool as `mcp__elt__container_bash`.
+The standalone CLI selects `.venv-openhands` for OpenHands when available.
+The Pilot 1 queue supplies its own pinned SDK.
 
 </details>
 

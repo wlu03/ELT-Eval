@@ -1,0 +1,25 @@
+{
+  "benchmark": "eval_inkling",
+  "runs": 3,
+  "identity": {
+    "histories": 374,
+    "requests": 14199,
+    "tokens": 298222621,
+    "same_length": 13805,
+    "samples_without_step": 46,
+    "steps_without_sample": 195,
+    "empty_steps": 0,
+    "input_sha256": "3183a61becbef23e3463e276699334c2d7839abaedaea6ab1149bd7ed3d26152",
+    "output_sha256": "5bd92b2ee4d9d5d07e92c0fa1f79dab82fb885ebc3fc6a3e074b16afd4cb1d99"
+  },
+  "original": {
+    "wall_s": 39.567879708018154,
+    "cpu_s": 37.781396000000065,
+    "peak_rss_bytes": 540590080
+  },
+  "cached": {
+    "wall_s": 13.128256960655563,
+    "cpu_s": 12.576394000000047,
+    "peak_rss_bytes": 622067712
+  }
+}

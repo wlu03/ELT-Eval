@@ -2,6 +2,10 @@
 
 Run an agent on a data engineering task and check its work with the benchmark’s own grader.
 
+The [offline checks](benchmarks/README.md) cover workspace isolation,
+agent startup, SWE tool installation, scripted episodes, checkpoints and
+token-for-token prompt replays.
+
 ## 1. Install and list tasks
 
 Use Python 3.11+ (3.12 recommended), Git and Docker. Install Git LFS first for data-eng-bench. From the repository root, run these commands.
