@@ -1,0 +1,34 @@
+{
+  "benchmark": "eval_swe_setup",
+  "runs": 5,
+  "docker": true,
+  "identity": {
+    "wheels": 8,
+    "wheel_bytes": 319521,
+    "wheel_sha256": "d126e08b4deab870af39e6b8b982cd1415b5841f7196224bc5a1f00c742a9f6b",
+    "files": 36,
+    "sha256": "eec0d46af5205078ac35d22780c4f97ba51e15ef0a8fbac0253afbc4caec1c78"
+  },
+  "cache_bytes": 327680,
+  "original": {
+    "wall_s": 1.112389708054252,
+    "cpu_s": 0.785606,
+    "wheels_s": 0.5409742500633001,
+    "wheels_cpu_s": 0.5193439999999999,
+    "peak_rss_bytes": 50724864
+  },
+  "cold": {
+    "wall_s": 0.859184541972354,
+    "cpu_s": 0.642653,
+    "wheels_s": 0.6257792499382049,
+    "wheels_cpu_s": 0.587674,
+    "peak_rss_bytes": 50610176
+  },
+  "warm": {
+    "wall_s": 0.2222561250673607,
+    "cpu_s": 0.061462,
+    "wheels_s": 0.00045616598799824715,
+    "wheels_cpu_s": 0.0004579999999999862,
+    "peak_rss_bytes": 30949376
+  }
+}

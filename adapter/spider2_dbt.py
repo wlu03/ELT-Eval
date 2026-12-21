@@ -12,12 +12,34 @@ import repair_policy
 from runner import (
     SOURCE, RUNTIME_IMAGE, agent_defaults, command, container, current_agent, require, run_project, within,
 )
+from workspaces import copy_workspace
 
 REPO = SOURCE / "Spider2"
 BENCH = REPO / "spider2-dbt"
 
+
+def _sdk_tool_instructions(agent):
+    if agent == "codex":
+        shell, edits = "shell", "apply_patch with absolute paths"
+    elif agent == "swe":
+        shell, edits = "bash", "the file editing tools or bash"
+    else:
+        shell = "mcp__elt__container_bash" if agent == "claude" else "container_bash"
+        edits = shell
+    finish = ("Use the submit tool for Terminate after verifying the required DuckDB file."
+              if agent == "swe" else "For Terminate, return the required DuckDB filename in your final response.")
+    return (
+        "The Spider prompt preserves native action names. Use actual tool calls. "
+        f"Use {shell} for Bash, Python's duckdb library through {shell} for LOCAL_DB_SQL, "
+        f"and {edits} for CreateFile and EditFile. {finish} "
+        "All native task requirements and restrictions remain in force."
+    )
+
+
 def tool_instructions():
     agent = current_agent()
+    if os.getenv("ELT_EVAL_PROFILE") != "pilot1" and agent in {"codex", "swe", "claude", "openhands"}:
+        return _sdk_tool_instructions(agent)
     tools = {
         "spider": "Use the Spider Bash, CreateFile and EditFile actions. Use Terminate for the filename.",
         "pi": "Use bash, read, write and edit.",
@@ -142,12 +164,12 @@ def asset_flags(task_id):
 
 
 def run(task_id, output, model, db, *, initial_flags=None):
-    if task_id not in tasks(db):
+    tasks_for_db = records(BENCH / "examples/spider2-dbt.jsonl") if db == "duckdb" else []
+    task = next((row for row in tasks_for_db if row["instance_id"] == task_id), None)
+    if task is None:
         raise ValueError(f"Unsupported Spider task/backend: {task_id}/{db}")
     project = BENCH / "examples" / task_id
     suite = BENCH / "evaluation_suite"
-    task = next(row for row in records(BENCH / "examples/spider2-dbt.jsonl")
-                if row["instance_id"] == task_id)
     config = yaml.safe_load(require(project / "dbt_project.yml").read_text())
     profiles = yaml.safe_load(require(project / "profiles.yml").read_text())
     profile = profiles[config["profile"]]
@@ -174,8 +196,9 @@ def run(task_id, output, model, db, *, initial_flags=None):
             if str(reference) != flags.get("missing_reference"):
                 require(reference)
 
-    workspace, agent = run_project(project, task_id, native_prompt(task), output, model,
-                           extra_instructions=tool_instructions())
+    workspace, agent = run_project(
+        project, task_id, native_prompt(task), output, model, extra_instructions=tool_instructions()
+    )
     if not agent["finished"]:
         raise RuntimeError(f"Agent failed ({agent.get('exit_status') or 'unknown'}). See agent.json")
     submission = output / "submission"
@@ -192,7 +215,7 @@ def run(task_id, output, model, db, *, initial_flags=None):
     gold = output / "gold"
     gold.mkdir()
     shutil.copy2(suite / "gold/spider2_eval.jsonl", gold)
-    shutil.copytree(suite / "gold" / task_id, gold / task_id)
+    copy_workspace(suite / "gold" / task_id, gold / task_id)
     with container(RUNTIME_IMAGE, "/evaluation", [
         (suite, "/evaluation", True), (submission, "/submission", True),
         (gold, "/gold", True),

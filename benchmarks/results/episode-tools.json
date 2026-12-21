@@ -1,0 +1,30 @@
+{
+  "benchmark": "eval_swe_episode",
+  "original_commit": "c485a2e715bbb2557babb80b4500bd7d8baee1a4",
+  "runs": 3,
+  "identity": {
+    "turns": 25,
+    "total": 3795,
+    "status": "submitted",
+    "agent_sha256": "9ae07f15a12fa99a2f04e826b226c6ca0dd2888a6ba0bda70f2f3b0103ecaa1c",
+    "editor_sha256": "c96decb9f1dd0af4a55d192ce0dfda03a1c3e2a92b667d029abf07d95eea2901"
+  },
+  "original": {
+    "retained_bytes": 316337,
+    "wall_s": 20.968551959027536,
+    "host_cpu_s": 6.852775,
+    "container_cpu_s": 3.1584700000000003,
+    "container_peak_bytes": 69734400,
+    "first_request_s": 8.856763000017963,
+    "after_first_s": 12.122185791959055
+  },
+  "warm": {
+    "retained_bytes": 194054,
+    "wall_s": 15.109002624987625,
+    "host_cpu_s": 3.6523740000000005,
+    "container_cpu_s": 2.335201,
+    "container_peak_bytes": 58720256,
+    "first_request_s": 6.778652457986027,
+    "after_first_s": 8.330350167001598
+  }
+}

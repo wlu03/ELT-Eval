@@ -3,7 +3,7 @@
 import json
 import logging
 import os
-import shutil
+from functools import lru_cache
 
 import yaml
 
@@ -11,6 +11,7 @@ from runner import (
     SOURCE, RUNTIME_IMAGE, command, container, native_functions,
     require, run_project, within,
 )
+from workspaces import copy_workspace
 
 REPO = SOURCE / "DAComp"
 BENCH = REPO / "dacomp-de"
@@ -44,6 +45,13 @@ def config_id(task_id, examples):
     return result
 
 
+@lru_cache(maxsize=1)
+def _examples(text):
+    # Reading the current bytes still detects edits, including same-size ones.
+    # Native resolve_example_id inspects the keys without mutating the config.
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))["examples"]
+
+
 def run(task_id, output, model, db):
     if task_id not in tasks(db):
         raise ValueError(f"Unsupported DAComp task/backend: {task_id}/{db}")
@@ -54,9 +62,9 @@ def run(task_id, output, model, db):
         require(project / filename)
     if not list(project.glob("*_start.duckdb")):
         raise FileNotFoundError(f"No starting DuckDB database in {project}")
-    config = yaml.safe_load(require(suite / "evaluation_config_compare.yaml").read_text())
-    identifier = config_id(task_id, config["examples"])
-    filename = config["examples"][identifier].get("database_file", "database.duckdb")
+    examples = _examples(require(suite / "evaluation_config_compare.yaml").read_text())
+    identifier = config_id(task_id, examples)
+    filename = examples[identifier].get("database_file", "database.duckdb")
     require(within(suite / "gold" / identifier, filename))
 
     protected = ("run.py",) if "-evol-" in task_id else ()
@@ -64,7 +72,7 @@ def run(task_id, output, model, db):
                            output, model, protected=protected)
     gold = output / "gold"
     gold.mkdir()
-    shutil.copytree(suite / "gold" / identifier, gold / identifier)
+    copy_workspace(suite / "gold" / identifier, gold / identifier)
     evaluation = output / "evaluation"
     evaluation.mkdir()
     with container(RUNTIME_IMAGE, "/evaluation", [

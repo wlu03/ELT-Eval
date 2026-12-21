@@ -1,6 +1,8 @@
 /source
 /runs
 /.venv/
+/.venv-openhands/
+/.state/swe-wheels/
 __pycache__/
 *.pyc
 .env

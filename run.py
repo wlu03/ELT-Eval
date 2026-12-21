@@ -4,6 +4,7 @@ import argparse
 import json
 import importlib
 import os
+import sys
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,6 +50,12 @@ def main(argv=None):
     grading.add_argument("--grade-prediction", type=Path,
                          help="Grade a saved BIRD-CRITIC prediction without sampling.")
     args = parser.parse_args(argv)
+    # Pilot 1 already injects its pinned SDK in the queue worker process.
+    if (args.agent == "openhands" and argv is None and os.getenv("ELT_EVAL_PROFILE") != "pilot1"
+            and not (args.list_tasks or args.grade_prediction)):
+        python = ROOT / ".venv-openhands/bin/python"
+        if python.is_file() and Path(sys.prefix).resolve() != python.parents[1].resolve():
+            os.execv(python, [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
     if (args.defer_grading or args.grade_prediction) and (args.benchmark != "bird-critic" or args.list_tasks):
         parser.error("Deferred grading and saved predictions require a BIRD-CRITIC task run.")
     if args.grade_prediction and args.task == "taskall":

@@ -132,6 +132,10 @@ def _environment(environment_root):
     return env
 
 
+def environment_root():
+    return ROOT / os.environ.get("ELT_ENVIRONMENT_ROOT", ROOT.parent / "ELT-Environment")
+
+
 @asynccontextmanager
 async def model_endpoint(model, output, *, turns, max_tokens, context_length=65536):
     """Expose a loopback Responses/Chat bridge to the original agent SDK."""
@@ -139,7 +143,7 @@ async def model_endpoint(model, output, *, turns, max_tokens, context_length=655
     if base is None:
         yield None
         return
-    root = ROOT / os.environ.get("ELT_ENVIRONMENT_ROOT", ROOT.parent / "ELT-Environment")
+    root = environment_root()
     if not (root / "src/elt_environment/bridge.py").is_file():
         raise FileNotFoundError("ELT_ENVIRONMENT_ROOT must point to the ELT-Environment checkout")
     python = os.environ.get("ELT_EVAL_TINKER_PYTHON", str(root / ".venv/bin/python"))

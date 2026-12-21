@@ -31,6 +31,47 @@ def action(name, args):
 
 @patch.dict(os.environ, {"ELT_EVAL_PROFILE": "pilot1", "ELT_EVAL_REPAIRS": repair_policy.VERSION})
 class NativeRepairs(TestCase):
+    def test_pilot_instructions_remain_separate_from_standalone_defaults(self):
+        for agent, marker in (
+            ("codex", "Use absolute paths with apply_patch"),
+            ("swe", "Use the submit tool to finish"),
+            ("claude", "Use container_bash for inspection"),
+            ("openhands", "Use container_bash for inspection"),
+        ):
+            with self.subTest(agent=agent):
+                body = runner.container_instructions(
+                    agent, "/app", ["/app"], ["/app/task.yml"], "Pilot task", tinker=True
+                )
+                self.assertIn(marker, body)
+                self.assertEqual(body.count("/app/task.yml"), 1)
+                self.assertEqual(body.count("Pilot task"), 1)
+                self.assertEqual("JSON array" in body, agent == "codex")
+                self.assertEqual("submit tool" in body, agent == "swe")
+
+    def test_all_spider_adapters_keep_the_pilot_filename_contract(self):
+        for agent in runner.AGENTS:
+            with self.subTest(agent=agent), runner.agent_options(runner.AgentOptions(agent)):
+                body = spider2_dbt.tool_instructions()
+                self.assertIn("DuckDB filename", body)
+                self.assertIn("LOCAL_DB_SQL", body)
+                if agent == "spider":
+                    self.assertIn("as the Terminate output", body)
+                elif agent in runner.EXTRA:
+                    self.assertIn("/tmp/elt-eval-answer", body)
+                else:
+                    self.assertIn("without Markdown", body)
+
+    def test_pilot_keeps_injected_openhands_sdk(self):
+        import sys
+        import run
+
+        args = ["run.py", "--agent", "openhands", "--benchmark", "spider2-dbt", "--task", "airbnb001"]
+        with (patch.object(sys, "argv", args), patch.object(Path, "is_file", return_value=True),
+              patch.object(run.importlib, "import_module", side_effect=StopIteration),
+              patch.object(os, "execv", side_effect=AssertionError("unexpected SDK switch"))):
+            with self.assertRaises(StopIteration):
+                run.main()
+
     def test_limits(self):
         adjusted = ade_bench.effective_limits(Limits(), "duckdb")
         self.assertEqual(adjusted, Limits(agent_execution=7200, test_execution=300))

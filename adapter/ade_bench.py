@@ -5,7 +5,7 @@ import sys
 from dataclasses import replace
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
 from enum import Enum
 from pathlib import Path
 from unittest.mock import patch
@@ -15,7 +15,7 @@ import yaml
 import worker_storage
 import repair_policy
 
-from runner import EXTRA, AGENTS, SOURCE, agent_defaults, agent_options, command, current_options, require, run_agent
+from runner import EXTRA, AGENTS, SOURCE, agent_defaults, agent_options, command, current_options, require, run_agent, within
 
 REPO = SOURCE / "ade-bench"
 
@@ -40,9 +40,14 @@ def supported(task, db):
             and any(p["key"] == "base" for p in task.get("prompts", [])))
 
 
+def _supported(path, db):
+    task = yaml.load(path.read_text(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    return task if supported(task, db) else None
+
+
 def tasks(db):
     return sorted(path.parent.name for path in require(REPO / "tasks").glob("*/task.yaml")
-                  if supported(yaml.safe_load(path.read_text()), db))
+                  if _supported(path, db) is not None)
 
 
 def effective_limits(resolved, db):
@@ -115,15 +120,20 @@ def worker_terminal(harness, db):
         yield
 
 
-def run(task_id, output, model, db):
-    from contextlib import chdir
+def _selected_task(task_id, db):
+    # Listing already inspected the roster. Revalidate just this task before
+    # starting the native harness, including when called outside run.py.
+    if task_id and Path(task_id).name == task_id and task_id != "..":
+        path = within(REPO / "tasks", Path(task_id) / "task.yaml")
+        if path.is_file():
+            task = _supported(path, db)
+            if task is not None:
+                return task
+    raise ValueError(f"Unsupported ADE task/backend: {task_id}/{db}")
 
-    path = REPO / "tasks" / task_id / "task.yaml"
-    if path.parent.name != task_id or not path.is_file():
-        raise ValueError(f"Unknown ADE task: {task_id}")
-    task = yaml.safe_load(path.read_text())
-    if not supported(task, db):
-        raise ValueError(f"Unsupported ADE task/backend: {task_id}/{db}")
+
+def run(task_id, output, model, db):
+    task = _selected_task(task_id, db)
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     from ade_bench.agents.agent_factory import AgentFactory
