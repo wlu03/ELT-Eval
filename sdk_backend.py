@@ -23,6 +23,7 @@ def _tool_output(call_id, output):
 
 async def _claude(upstream, prompt, system, state, model, endpoint, functions, turns, timeout):
     from agents import function_tool
+    from claude_agent_sdk import create_sdk_mcp_server, tool
 
     lock = asyncio.Lock()
 
@@ -37,11 +38,13 @@ async def _claude(upstream, prompt, system, state, model, endpoint, functions, t
             except (TypeError, ValueError, RuntimeError) as error:
                 return {"content": [{"type": "text", "text": str(error)}], "isError": True}
 
-        return upstream.tool(definition.name, definition.description,
+        return tool(definition.name, definition.description,
                              definition.params_json_schema)(invoke)
 
-    server = upstream.create_sdk_mcp_server("elt", tools=[bind(f) for f in functions])
+    server = create_sdk_mcp_server("elt", tools=[bind(f) for f in functions])
     env = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+    if os.getenv("ELT_EVAL_SUMMARY") == "off":
+        env.update(DISABLE_AUTO_COMPACT="1", DISABLE_COMPACT="1")
     if endpoint:
         env.update(ANTHROPIC_BASE_URL=endpoint["url"].removesuffix("/v1"),
                    ANTHROPIC_API_KEY=endpoint["token"], ANTHROPIC_AUTH_TOKEN="")
@@ -135,7 +138,7 @@ def _openhands(upstream, prompt, system, state, model, endpoint, functions, turn
     agent = upstream.Agent(
         llm=upstream.LLM(**provider, usage_id="agent"), tools=[register(f) for f in functions],
         system_prompt=system,
-        condenser=upstream.LLMSummarizingCondenser(
+        condenser=None if os.getenv("ELT_EVAL_SUMMARY") == "off" else upstream.LLMSummarizingCondenser(
             llm=upstream.LLM(**provider, usage_id="condenser"), max_size=240, keep_first=4,
         ),
     )

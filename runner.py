@@ -2,9 +2,11 @@
 
 import ast
 import asyncio
+import hashlib
 import importlib.util
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -17,13 +19,17 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 from uuid import uuid4
 
-from tinker_backend import FORMAT_ERROR_TOOL, model_endpoint, tinker_model
+from worker_storage import worker_slice, worker_volumes
+from tinker_backend import FORMAT_ERROR_TOOL, model_endpoint, model_usage, tinker_model
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "source"
-RUNTIME_IMAGE = "elt-eval-duckdb"
+PILOT_RUNTIME = "elt-eval-pilot1-runtime@sha256:72735fea92a8c7a26c25e9c86aaa5eac63b51c26bfc46242e3bdcd5dd28f1bea"
+RUNTIME_IMAGE = PILOT_RUNTIME if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else "elt-eval-duckdb"
 _AGENT_LOCK = threading.Lock()
+EXTRA=("pi","mini-swe","opencode","codex-cli","deep-agents","minimax-code","spider")
 AGENTS = {
+    **{k:"ELT-Environment/agents/"+("spider-agent/spider_agent/agent/agents.py" if k=="spider" else "harnesses/run.py") for k in EXTRA},
     "codex": "ELT-Bench/agents/codex_agent/run.py",
     "swe": "ELT-Bench/agents/SWE-agent/config/elt_fc.yaml",
     "claude": "ELT-Bench/agents/claude_agent/run.py",
@@ -121,16 +127,27 @@ def native_functions(path, names, namespace=None):
 
 @cache
 def build_runtime():
+    if RUNTIME_IMAGE == PILOT_RUNTIME:
+        recipe = hashlib.sha256((ROOT / "Dockerfile").read_bytes()).hexdigest()
+        if recipe != "770911886c19dac3e0481fc80c60f4c1bb114b1898e903d8aed23d36218b8bf2":
+            raise RuntimeError("Spider runtime recipe changed")
+        image = command("docker", "image", "inspect", "--format", "{{.Id}}",
+                        RUNTIME_IMAGE, timeout=60).stdout.strip()
+        if image != PILOT_RUNTIME.split("@")[1]:
+            raise RuntimeError("Unexpected Spider runtime image")
+        return
     print("Preparing the DuckDB runtime image...", flush=True)
     command("docker", "build", "-t", RUNTIME_IMAGE, "-",
             input=(ROOT / "Dockerfile").read_text(), timeout=1800)
 
 
 @contextmanager
-def container(image, workdir, mounts=(), env=None, limits=()):
+def container(image, workdir, mounts=(), env=None, limits=(), *, scratch=("/tmp",), empty_app=False):
     name = f"elt-eval-{uuid4().hex[:12]}"
     args = ["docker", "run", "-d", "--name", name, "--entrypoint", "sleep",
             "--workdir", workdir, *limits]
+    if parent := worker_slice():
+        args.extend(["--cgroup-parent", parent])
     for source, target, readonly in mounts:
         mount = f"type=bind,source={require(source).resolve()},target={target}"
         if readonly:
@@ -138,11 +155,17 @@ def container(image, workdir, mounts=(), env=None, limits=()):
         args.extend(["--mount", mount])
     for key, value in (env or {}).items():
         args.extend(["--env", f"{key}={value}"])
-    try:
-        command(*args, image, "infinity", timeout=300)
-        yield name
-    finally:
-        command("docker", "rm", "-f", name, check=False, timeout=60)
+    with worker_volumes(scratch) as volumes:
+        for target, volume in volumes.items():
+            spec = f"type=volume,source={volume},target={target}"
+            if empty_app and target == "/app":
+                spec += ",volume-nocopy"
+            args.extend(["--mount", spec])
+        try:
+            command(*args, image, "infinity", timeout=900 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else 300)
+            yield name
+        finally:
+            command("docker", "rm", "-f", name, check=False, timeout=60)
 
 
 @cache
@@ -263,7 +286,7 @@ def run_codex_tools(prompt, system, output, model, tools, *, timeout=4000):
         record = {
             "model": resolved, "agent": "codex", "exit_status": recorder.status,
             "error": recorder.error_text or None, "finished": not recorder.is_error,
-            "num_turns": recorder.num_turns, "usage": recorder.usage,
+            "num_turns": recorder.num_turns, "usage": model_usage(endpoint) or recorder.usage,
             "result": recorder.final_text, "trajectory": recorder.turns,
         }
         write_json(output / "agent.json", record)
@@ -279,6 +302,14 @@ def run_agent(container_name, prompt, workdir, output, model=None,
     roots = tuple(PurePosixPath(p) for p in (writable_roots or (workdir,)))
     protected = tuple(PurePosixPath(p) for p in protected)
     agent = current_agent()
+    if os.getenv("ELT_EVAL_PROFILE") == "pilot1":
+        timeout = 7200
+    if agent in EXTRA:
+        from external_harness import run_extra
+        if protected or writable_roots:
+            raise ValueError("Additional harnesses require an isolated native project")
+        return run_extra(agent, container_name, prompt, workdir, output, model, timeout,
+                         extra_instructions, current_options())
     if agent == "swe":
         from swe_backend import run_swe
 

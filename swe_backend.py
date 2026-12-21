@@ -22,6 +22,13 @@ DEFAULT_FLAKE8 = "7.3.0"
 @cache
 def _lint_wheels():
     """SWE's editor installs flake8 even in a network-isolated task."""
+    import importlib.util
+    env = os.environ.copy()
+    if importlib.util.find_spec("pip") is None:
+        # The study's isolated Python ships pip as a wheel, without installing it.
+        import ensurepip
+        wheel = next((Path(ensurepip.__file__).parent / "_bundled").glob("pip-*.whl"))
+        env["PYTHONPATH"] = str(wheel)
     folder = tempfile.TemporaryDirectory(prefix="elt-eval-swe-wheels-")
     try:
         # Keep each wheel set separate for the older resolver on Python 3.8.
@@ -29,7 +36,7 @@ def _lint_wheels():
             subprocess.run([sys.executable, "-m", "pip", "download", "--disable-pip-version-check",
                             "--only-binary=:all:", "--dest", str(Path(folder.name) / flake8_version),
                             "--python-version", python_version, f"flake8=={flake8_version}"],
-                           check=True, timeout=90, capture_output=True)
+                           check=True, timeout=90, capture_output=True, env=env)
     except BaseException:
         folder.cleanup()
         raise
@@ -107,6 +114,7 @@ def run_swe(container, prompt, workdir, output, model, *, timeout, protected, ro
 def _worker(spec):
     sys.path.insert(0, str(Path.cwd()))
     import pexpect
+    import litellm.cost_calculator  # noqa: F401 - required by the pinned SWE model
     import yaml
     from sweagent.agent.agents import Agent
     from sweagent.agent.hooks.abstract import AbstractAgentHook
@@ -131,8 +139,11 @@ def _worker(spec):
         return subprocess.run([*exec_base, "-i", container, *args], check=True, **kwargs)
 
     def check_bash(command):
+        # This subprocess only parses syntax. It does not execute the agent's command.
+        # Include time for the Docker daemon to attach on the shared data volume.
+        syntax_timeout = 180 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else 15
         result = subprocess.run([*exec_base, "-i", container, "bash", "-n"], input=command,
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=syntax_timeout)
         if result.returncode:
             raise BashIncorrectSyntaxError(result.stderr, extra_info={"bash_stdout": result.stdout,
                                                                       "bash_stderr": result.stderr})
