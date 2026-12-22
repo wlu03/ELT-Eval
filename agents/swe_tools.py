@@ -74,7 +74,7 @@ def _lint_wheels():
 
 
 def cache_path():
-    root = Path(__file__).resolve().parent / ".state/swe-wheels"
+    root = Path(__file__).resolve().parents[1] / ".state/swe-wheels"
     filename = f"{PYTHON38_FLAKE8}-{DEFAULT_FLAKE8}-{LINT_ARCHIVE_SHA256}.tar"
     return root / filename
 

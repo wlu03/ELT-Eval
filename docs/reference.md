@@ -229,7 +229,7 @@ The first launch may need package-index access for the editor tools.
 Prepare the wheel cache before an offline run.
 
 ```bash
-.venv/bin/python -c 'import swe_tools; swe_tools._lint_wheels()'
+PYTHONPATH=agents .venv/bin/python -c 'import swe_tools; swe_tools._lint_wheels()'
 ```
 
 The launcher checks the archive digest before reusing files in
@@ -248,7 +248,7 @@ Python 3.12 environment for OpenHands to isolate the SDK dependencies.
 ```bash
 pip install claude-agent-sdk==0.2.152
 python3.12 -m venv .venv-openhands
-.venv-openhands/bin/python -m pip install -r requirements-openhands.txt
+.venv-openhands/bin/python -m pip install -r configs/requirements-openhands.txt
 ```
 
 Their Docker tasks use `container_bash` for file inspection, edits, and commands.

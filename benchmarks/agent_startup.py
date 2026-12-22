@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = Path(os.environ.get("ELT_ENVIRONMENT_ROOT", ROOT.parent / "ELT-Environment"))
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "agents")]
 
 TOOLS = {
     "codex": "shell",

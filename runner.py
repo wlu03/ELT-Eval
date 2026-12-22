@@ -22,10 +22,13 @@ from uuid import uuid4
 import repair_policy
 import worker_storage
 from worker_storage import worker_slice, worker_volumes
-from tinker_backend import FORMAT_ERROR_TOOL, model_endpoint, model_usage, tinker_model
-from workspaces import copy_workspace
+from adapter.workspaces import copy_workspace
 
 ROOT = Path(__file__).resolve().parent
+# Keep local backends separate from the OpenAI SDK's top-level agents package.
+sys.path.insert(0, str(ROOT / "agents"))
+from tinker_backend import FORMAT_ERROR_TOOL, model_endpoint, model_usage, tinker_model  # noqa: E402
+
 SOURCE = ROOT / "source"
 PILOT_RUNTIME = "elt-eval-pilot1-runtime@sha256:72735fea92a8c7a26c25e9c86aaa5eac63b51c26bfc46242e3bdcd5dd28f1bea"
 RUNTIME_IMAGE = PILOT_RUNTIME if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else "elt-eval-duckdb"
@@ -134,7 +137,7 @@ def native_functions(path, names, namespace=None):
 @cache
 def build_runtime():
     if RUNTIME_IMAGE == PILOT_RUNTIME:
-        recipe = hashlib.sha256((ROOT / "Dockerfile").read_bytes()).hexdigest()
+        recipe = hashlib.sha256((ROOT / "configs/Dockerfile").read_bytes()).hexdigest()
         if recipe != "770911886c19dac3e0481fc80c60f4c1bb114b1898e903d8aed23d36218b8bf2":
             raise RuntimeError("Spider runtime recipe changed")
         image = command("docker", "image", "inspect", "--format", "{{.Id}}",
@@ -144,7 +147,7 @@ def build_runtime():
         return
     print("Preparing the DuckDB runtime image...", flush=True)
     command("docker", "build", "-t", RUNTIME_IMAGE, "-",
-            input=(ROOT / "Dockerfile").read_text(), timeout=1800)
+            input=(ROOT / "configs/Dockerfile").read_text(), timeout=1800)
 
 
 @contextmanager

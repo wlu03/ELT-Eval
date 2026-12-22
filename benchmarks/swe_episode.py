@@ -225,7 +225,7 @@ def run_episode(args, backend, cache):
 
 
 def worker(args):
-    path = args.folder / "swe_backend.py" if args.step == "original" else ROOT / "swe_backend.py"
+    path = args.folder / "swe_backend.py" if args.step == "original" else ROOT / "agents/swe_backend.py"
     if args.step == "original":
         path.write_bytes(
             subprocess.check_output(["git", "show", f"{ORIGINAL}:swe_backend.py"], cwd=ROOT)
@@ -261,7 +261,7 @@ def compare(args):
             if k in os.environ
         }
         env.update(
-            PYTHONPATH=str(ROOT),
+            PYTHONPATH=os.pathsep.join((str(ROOT), str(ROOT / "agents"))),
             PIP_NO_INDEX="1",
             PIP_FIND_LINKS=root.as_uri(),
             PIP_CONFIG_FILE=os.devnull,

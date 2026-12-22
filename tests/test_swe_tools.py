@@ -5,6 +5,7 @@ import hashlib
 import os
 import shutil
 import tarfile
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -12,8 +13,9 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import swe_syntax
-import swe_tools
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agents"))
+import swe_syntax  # noqa: E402
+import swe_tools  # noqa: E402
 
 
 class WheelTests(unittest.TestCase):

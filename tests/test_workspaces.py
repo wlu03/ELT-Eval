@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import workspaces
+from adapter import workspaces
 from adapter import ade_bench, dacomp_de
 from benchmarks import copy_workspaces
 

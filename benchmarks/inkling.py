@@ -133,7 +133,7 @@ def record_tokens(digest, prompt):
 
 
 def replay(args):
-    sys.path.insert(0, str(ROOT))
+    sys.path[:0] = [str(ROOT), str(ROOT / "agents")]
     from tinker_backend import INKLING_MINI, tinker_tokenizer_model
     from tinker_cookbook import model_info, renderers
     from tinker_cookbook.tokenizer_utils import get_tokenizer

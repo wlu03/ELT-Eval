@@ -11,7 +11,7 @@ from runner import (
     SOURCE, RUNTIME_IMAGE, command, container, native_functions,
     require, run_project, within,
 )
-from workspaces import copy_workspace
+from adapter.workspaces import copy_workspace
 
 REPO = SOURCE / "DAComp"
 BENCH = REPO / "dacomp-de"

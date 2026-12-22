@@ -2,12 +2,14 @@
 
 import hashlib
 import inspect
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import swe_backend
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agents"))
+import swe_backend  # noqa: E402
 
 
 class Agent:

@@ -6,6 +6,17 @@ The [offline checks](benchmarks/README.md) cover workspace isolation,
 agent startup, SWE tool installation, scripted episodes, checkpoints and
 token-for-token prompt replays.
 
+## Layout
+
+- `adapter/` holds benchmark adapters and workspace preparation.
+- `agents/` holds the SDK, SWE and Tinker backends. It stays separate from the installed OpenAI `agents` package.
+- `benchmarks/` contains offline checks and their recorded results.
+- `configs/` contains the runtime Dockerfile and Python dependency lists.
+- `tests/` contains the test suite.
+
+Run commands from the repository root. `setup.sh` prepares `source/`, and
+`run.py` uses `runner.py` to execute tasks and save results under `runs/`.
+
 ## 1. Install and list tasks
 
 Use Python 3.11+ (3.12 recommended), Git and Docker. Install Git LFS first for data-eng-bench. From the repository root, run these commands.
@@ -15,7 +26,7 @@ docker info
 bash setup.sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r configs/requirements.txt
 python run.py --benchmark spider2-dbt --list-tasks
 ```
 

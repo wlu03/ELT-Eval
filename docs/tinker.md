@@ -29,7 +29,7 @@ The gateway checks shell variables first, then ELT-Eval’s `.env`, then ELT-Env
 This checks local imports, key presence and model configuration. Only a live request can confirm account access.
 
 ```bash
-python - <<'CHECK'
+PYTHONPATH=agents python - <<'CHECK'
 import os, subprocess
 from pathlib import Path
 from tinker_backend import _environment, tinker_model

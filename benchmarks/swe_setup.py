@@ -20,7 +20,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "agents")]
 import swe_tools as tools  # noqa: E402
 
 BUNDLES = ROOT / "source/ELT-Bench/agents/SWE-agent/tools"

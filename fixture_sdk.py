@@ -22,6 +22,7 @@ def main():
         LITELLM_LOCAL_MODEL_COST_MAP="True",
         OPENHANDS_SUPPRESS_BANNER="1",
     )
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "agents"))
     import tinker_backend
 
     @asynccontextmanager

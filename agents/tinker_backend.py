@@ -8,9 +8,12 @@ from dataclasses import replace
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-import repair_policy
+ROOT = Path(__file__).resolve().parents[1]
+# The bridge and SWE workers also launch directly from this directory.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import repair_policy  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent
 INKLING_MINI = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 TINKER_ALIASES = {
     "inkling-mini": INKLING_MINI,

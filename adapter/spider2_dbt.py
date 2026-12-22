@@ -12,7 +12,7 @@ import repair_policy
 from runner import (
     SOURCE, RUNTIME_IMAGE, agent_defaults, command, container, current_agent, require, run_project, within,
 )
-from workspaces import copy_workspace
+from adapter.workspaces import copy_workspace
 
 REPO = SOURCE / "Spider2"
 BENCH = REPO / "spider2-dbt"

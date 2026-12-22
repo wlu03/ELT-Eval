@@ -8,15 +8,19 @@ import contextlib
 import json
 import os
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 import repair_policy
 import worker_storage
-from tinker_backend import model_endpoint, model_usage
 
 HERE = Path(__file__).resolve().parent
+if str(HERE / "agents") not in sys.path:
+    sys.path.insert(0, str(HERE / "agents"))
+from tinker_backend import model_endpoint, model_usage  # noqa: E402
+
 BASE = Path(os.environ.get("ELT_ENVIRONMENT_ROOT", HERE.parent / "ELT-Environment")).resolve()
 SOURCE = BASE / "agents/harnesses/run.py"
 CLIENTS = ("pi", "mini-swe", "opencode", "codex-cli", "deep-agents", "minimax-code")
