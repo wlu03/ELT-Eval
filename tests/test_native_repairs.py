@@ -74,12 +74,22 @@ class NativeRepairs(TestCase):
 
     def test_limits(self):
         adjusted = ade_bench.effective_limits(Limits(), "duckdb")
-        self.assertEqual(adjusted, Limits(agent_execution=7200, test_execution=300))
+        self.assertEqual(adjusted, Limits(agent_execution=7200, test_execution=300, cleanup=301))
         longer = Limits(test_execution=700)
         self.assertEqual(ade_bench.effective_limits(longer, "duckdb").test_execution, 700)
         self.assertEqual(ade_bench.effective_limits(Limits(), "snowflake").test_execution, 30)
         with patch.dict(os.environ, {"ELT_EVAL_REPAIRS": ""}):
             self.assertEqual(ade_bench.effective_limits(Limits(), "duckdb").test_execution, 30)
+
+    def test_ade_submission_copy_budget(self):
+        self.assertEqual(ade_bench.submission_copy_timeout(30, "duckdb"), 300)
+        self.assertEqual(ade_bench.submission_copy_timeout(30, "snowflake"), 29)
+        self.assertEqual(ade_bench.submission_copy_timeout(600, "duckdb"), 599)
+        self.assertEqual(ade_bench.effective_limits(Limits(cleanup=600), "duckdb").cleanup, 600)
+        self.assertEqual(ade_bench.effective_limits(Limits(), "snowflake").cleanup, 30)
+        with patch.dict(os.environ, {"ELT_EVAL_REPAIRS": ""}):
+            self.assertEqual(ade_bench.submission_copy_timeout(30, "duckdb"), 29)
+            self.assertEqual(ade_bench.effective_limits(Limits(), "duckdb").cleanup, 30)
 
     def test_structured_actions_preserve_arguments(self):
         self.assertEqual({t["function"]["name"] for t in TOOLS},

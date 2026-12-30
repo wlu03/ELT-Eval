@@ -50,12 +50,20 @@ def tasks(db):
                   if _supported(path, db) is not None)
 
 
+def submission_copy_timeout(cleanup, db):
+    # A complete /app copy can include a large DuckDB database.
+    seconds = max(1, cleanup - 1)
+    return max(300, seconds) if db == "duckdb" and repair_policy.enabled() else seconds
+
+
 def effective_limits(resolved, db):
     if os.getenv("ELT_EVAL_PROFILE") != "pilot1":
         return resolved
     seconds = resolved.test_execution
     if db == "duckdb" and repair_policy.enabled():
         seconds = max(seconds, repair_policy.ADE_MIN_TEST_SECONDS)
+        # ADE wraps setup, agent execution and artifact collection in one timer.
+        resolved = replace(resolved, cleanup=submission_copy_timeout(resolved.cleanup, db) + 1)
     return replace(resolved, agent_execution=7200, test_execution=seconds)
 
 
@@ -209,7 +217,7 @@ def run(task_id, output, model, db):
                                    model, timeout=agent_timeout,
                                    extra_instructions=instructions)
             command("docker", "cp", f"{session.container.name}:/app", logs / "submission",
-                    timeout=max(1, timeouts.cleanup - 1))
+                    timeout=submission_copy_timeout(timeouts.cleanup, db))
             usage = result["usage"] or {}
             return AgentResult(
                 input_tokens=usage.get("input_tokens", 0),
