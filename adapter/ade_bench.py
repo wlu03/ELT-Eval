@@ -72,6 +72,42 @@ def failure_mode(result, modes):
     return modes.UNKNOWN_AGENT_ERROR
 
 
+def wait_for_recorded_shell(session, timeout=60):
+    """Before setup, require a response from the shell inside the recorder."""
+    from uuid import uuid4
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        # A shell initialising under asciinema can lose the first tmux keystrokes.
+        # Only the readiness marker may repeat. Never send a setup script twice.
+        if session.container.exec_run(["test", "-f", str(session._recording_path)]).exit_code:
+            time.sleep(0.25)
+            continue
+        channel = "ready-" + uuid4().hex
+        session.send_keys(["tmux wait -S " + channel, "Enter"])
+        reply = session.container.exec_run(["timeout", "3s", "tmux", "wait", channel])
+        if reply.exit_code == 0:
+            worker_storage.lifecycle("ade_shell_ready")
+            return
+    raise TimeoutError("ADE recorded shell did not signal readiness")
+
+
+@contextmanager
+def recorded_shell_guard(enabled):
+    if not enabled:
+        yield
+        return
+    from ade_bench.terminal.tmux_session import TmuxSession
+    original = TmuxSession.start
+
+    def start(session):
+        original(session)
+        if session._recording_path:
+            wait_for_recorded_shell(session)
+
+    with patch.object(TmuxSession, "start", start):
+        yield
+
+
 @contextmanager
 def worker_terminal(harness, db):
     """Augment ADE's per-trial Compose file without modifying its source checkout."""
@@ -116,7 +152,7 @@ def worker_terminal(harness, db):
                     yield terminal
 
     # ADE runs each trial in a worker thread. The adapter process handles only this run.
-    with patch.object(harness, "spin_up_terminal", with_storage):
+    with patch.object(harness, "spin_up_terminal", with_storage), recorded_shell_guard(repair_policy.enabled()):
         yield
 
 
