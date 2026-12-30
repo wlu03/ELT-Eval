@@ -41,6 +41,25 @@ def resource_limits(environment, db):
     return limits
 
 
+def pause_for_copy(name):
+    """Return whether the stopped writer needs to be unpaused after the copy."""
+    for attempt in range(1, 4):
+        try:
+            command("docker", "pause", name, timeout=60)
+            return True
+        except (RuntimeError, OSError) as error:
+            # The daemon can complete a pause even after the CLI fails.
+            state = command("docker", "inspect", "--format", "{{.State.Status}}",
+                            name, timeout=30).stdout.strip()
+            if state in ("paused", "exited"):
+                return state == "paused"
+            # The OCI freezer has its own deadline, independent of our CLI timer.
+            if state != "running" or attempt == 3 or "reached waiting for the cgroup to freeze" not in str(error):
+                raise
+            worker_storage.lifecycle("pause_retry", container=name, attempt=attempt, state=state)
+            time.sleep(2 ** attempt)
+
+
 def save_workspace(name, output):
     """Freeze the isolated job while copying, then publish only a complete directory."""
     target = output / "submission"
@@ -49,16 +68,7 @@ def save_workspace(name, output):
     staged = output / (".submission-" + uuid4().hex)
     paused = False
     try:
-        try:
-            command("docker", "pause", name, timeout=60)
-            paused = True
-        except (RuntimeError, OSError):
-            # A Docker CLI timeout can race a successful server-side pause.
-            state = command("docker", "inspect", "--format", "{{.State.Status}}",
-                            name, timeout=30).stdout.strip()
-            if state not in ("paused", "exited"):
-                raise
-            paused = state == "paused"
+        paused = pause_for_copy(name)
         command("docker", "cp", f"{name}:/app", staged, timeout=300)
         if not staged.is_dir() or staged.is_symlink():
             raise RuntimeError("Incomplete /app copy")
