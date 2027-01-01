@@ -74,6 +74,11 @@ if PILOT1:
         ade_image="ade-bench__analytics_engineering004__client@sha256:de40ff347ac243ea8029f821a50069a4f5f4b47c262b09016938e522596beee2",
         repairs=repair_policy.VERSION,
         ade_min_test_seconds=repair_policy.ADE_MIN_TEST_SECONDS,
+        ade_min_setup_seconds=repair_policy.ADE_MIN_SETUP_SECONDS,
+        swe_min_startup_seconds=repair_policy.SWE_MIN_STARTUP_SECONDS,
+        swe_min_interrupt_seconds=repair_policy.SWE_MIN_INTERRUPT_SECONDS,
+        verifier_projects={repair_policy.PRICE_TASK: repair_policy.PRICE_PROJECT},
+        format_retry_help=["spider", "minimax-code"],
         spider_actions="native actions with structured arguments and text fallback",
     )
 
@@ -135,7 +140,9 @@ def allow_pending_grades(job):
     return dict(job, required_files=required, optional_files=optional)
 
 
-def matrix():
+def matrix(*, max_turns=None):
+    if max_turns is None:
+        max_turns = CONFIG["max_turns"]
     items = []
     for b, (adapter, db, expected) in SUITES.items():
         tasks = adapter.tasks(db)
@@ -158,7 +165,7 @@ def matrix():
                     "--model",
                     "inkling-mini",
                     "--max-turns",
-                    "100",
+                    str(max_turns),
                     "--max-tokens",
                     "10240",
                     "--summarization",
@@ -288,9 +295,10 @@ def status():
     print(out["planned"], dict(counts), dict(pre))
 
 
-def verify_sources(manifest):
+def verify_sources(manifest, *, max_turns=None):
+    expected = CONFIG if max_turns is None else dict(CONFIG, max_turns=max_turns)
     if (
-        manifest["settings"] != CONFIG
+        manifest["settings"] != expected
         or manifest["elt_eval"] != revision(ROOT)
         or manifest["elt_environment"] != revision(ENV)
         or manifest["agent_sources"] != revision(ROOT / "source/ELT-Bench")
@@ -367,27 +375,7 @@ def claim(cx, manifest):
     return None
 
 
-def dispatch_one():
-    """Explicit CLI invocation only. Native failures count as evaluated, infrastructure errors are retained."""
-    if PILOT1 and (DIR / "control/pause").exists():
-        raise RuntimeError("Queue is paused")
-    manifest = json.loads((DIR / "manifest.json").read_text())
-    verify_sources(manifest)
-    from tinker_backend import _environment
-
-    _environment(ENV)  # Check credentials without passing them to the task containers.
-    subprocess.run(
-        ["docker", "info", "-f", "{{.Driver}}"], check=True, stdout=subprocess.DEVNULL, timeout=15
-    )
-    storage = prepare_storage(DIR.parent)
-    subprocess.run(["docker", "image", "inspect", CLEANER], check=True,
-                   stdout=subprocess.DEVNULL, timeout=15)
-    with open_queue() as cx:
-        claimed = claim(cx, manifest)
-    if not claimed:
-        print("No eligible unstarted jobs")
-        return status()
-    seq, job, attempt, path = claimed
+def launch_command(job, attempt, storage):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -424,6 +412,31 @@ def dispatch_one():
             + ';sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name="__main__")'
         )
         argv = [sys.executable, "-B", "-c", setup, sdk, *job["argv"]]
+    return argv, env
+
+
+def dispatch_one():
+    """Explicit CLI invocation only. Native failures count as evaluated, infrastructure errors are retained."""
+    if PILOT1 and (DIR / "control/pause").exists():
+        raise RuntimeError("Queue is paused")
+    manifest = json.loads((DIR / "manifest.json").read_text())
+    verify_sources(manifest)
+    from tinker_backend import _environment
+
+    _environment(ENV)  # Check credentials without passing them to the task containers.
+    subprocess.run(
+        ["docker", "info", "-f", "{{.Driver}}"], check=True, stdout=subprocess.DEVNULL, timeout=15
+    )
+    storage = prepare_storage(DIR.parent)
+    subprocess.run(["docker", "image", "inspect", CLEANER], check=True,
+                   stdout=subprocess.DEVNULL, timeout=15)
+    with open_queue() as cx:
+        claimed = claim(cx, manifest)
+    if not claimed:
+        print("No eligible unstarted jobs")
+        return status()
+    seq, job, attempt, path = claimed
+    argv, env = launch_command(job, attempt, storage)
     outcome = "error"
     try:
         status()

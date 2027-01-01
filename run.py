@@ -75,7 +75,15 @@ def main(argv=None):
     from runner import EXTRA
     if args.agent in EXTRA and (args.db!="duckdb" or args.benchmark not in {"ade-bench","data-eng-bench","spider2-dbt"}):
         parser.error("Additional adapters are limited to the three DuckDB suites")
-    if args.agent in EXTRA and not args.list_tasks and (not backend_model or args.summarization not in ("on", "off")):
+    arm = os.getenv("ELT_COMPARE_ARM")
+    modes = ("on", "off")
+    if arm:
+        from comparison_policy import validate
+        validate(arm, args.summarization)
+        modes = (args.summarization,)
+        if not os.getenv("ELT_EVAL_QUEUE_ATTEMPT") or not backend_model:
+            parser.error("Comparison requires a queued Tinker run")
+    if args.agent in EXTRA and not args.list_tasks and (not backend_model or args.summarization not in modes):
         parser.error("These adapters require explicit context settings and a Tinker checkpoint")
     if args.summarization in ("on","off") and not backend_model:
         parser.error("Shared summarization requires the Tinker model bridge")
@@ -92,23 +100,40 @@ def main(argv=None):
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
     queue_id = os.environ.get("ELT_EVAL_QUEUE_ATTEMPT")
     if queue_id is not None:
-        if args.summarization not in ("on","off") or args.db != "duckdb" or len(selected) != 1:
+        if args.summarization not in modes or args.db != "duckdb" or len(selected) != 1:
             parser.error("Queue attempts require a single DuckDB task with explicit context settings")
         run_id = within(ROOT / "runs" / args.benchmark, queue_id).name
     output = ROOT / "runs" / args.benchmark / run_id
+    tag = os.environ.get("ELT_MODEL_TAG")
+    if arm and tag is None:
+        from comparison_queue import OUT
+        output = OUT / "trajectories" / arm / args.benchmark / args.agent / run_id
+    elif arm:
+        from model_queue_config import OUT, MINI, model_catalog
+        models = model_catalog()
+        if tag not in models or tag == MINI or args.max_turns not in (100, 300):
+            parser.error("Expected an approved model and call budget")
+        if (backend_model, os.environ.get("ELT_EVAL_TINKER_RENDERER")) != tuple(models[tag]):
+            parser.error("Checkpoint/renderer mismatch")
+        output = OUT / "trajectories" / tag / str(args.max_turns) / arm / args.benchmark / args.agent / run_id
     output.mkdir(parents=True)
     revisions = {}
     for repo in (SOURCE / "ELT-Bench", adapter.REPO):
         revisions[repo.name] = command("git", "-C", repo, "rev-parse", "HEAD").stdout.strip()
     flags = (adapter.asset_flags(selected[0]) if queue_id and args.benchmark == "spider2-dbt"
              and args.db == "duckdb" else {})
+    if arm and args.benchmark == "spider2-dbt" and selected == ["chinook001"]:
+        flags["invalid_reference"] = "Gold equals starter and lacks dim_customer, fct_invoice and obt_invoice"
     write_json(output / "manifest.json", {
+        **({"comparison_arm": arm, "explicit_finish": arm == "pilot2"} if arm else {}),
         "benchmark": args.benchmark, "tasks": selected, "db": args.db,
         "worker_storage": os.environ.get(STORAGE_ENV),
         "profile": os.environ.get("ELT_EVAL_PROFILE"),
         "repairs": repair_policy.VERSION if repair_policy.enabled() else None,
         "ade_min_test_seconds": repair_policy.ADE_MIN_TEST_SECONDS if (
             repair_policy.enabled() and args.benchmark == "ade-bench") else None,
+        "verifier_env": (adapter.verifier_env(selected[0], args.db)
+                         if args.benchmark == "data-eng-bench" and len(selected) == 1 else {}),
         "agent_temperature": 1.0 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else 0.0,
         "agent_timeout_s": 7200 if os.getenv("ELT_EVAL_PROFILE") == "pilot1" else None,
         "summarization": args.summarization, "requested_model": args.model, "source_revisions": revisions,

@@ -36,7 +36,7 @@ def main():
     tinker_backend.model_endpoint = fake
     import runner
 
-    with runner.agent_options(runner.AgentOptions(h, 4, 10240)):
+    with runner.agent_options(runner.AgentOptions(h, cfg["max_turns"], cfg["max_tokens"])):
         result = runner.run_agent(
             cfg["container"],
             "Offline interaction test. Return DONE.",

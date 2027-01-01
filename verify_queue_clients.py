@@ -34,6 +34,8 @@ def sdk(cfg, endpoint, temp):
 
 
 async def one(h, b, temp):
+    from comparison_policy import ADDED, FinishPolicy, require_receipt
+    policy = FinishPolicy(h, temp) if os.getenv("ELT_COMPARE_ARM") == "pilot2" else None
     name = subprocess.check_output(
         [
             "docker",
@@ -50,7 +52,7 @@ async def one(h, b, temp):
             "--entrypoint",
             "sleep",
             "elt-eval-duckdb:latest",
-            "210",
+            "720",
         ],
         text=True,
     ).strip()
@@ -60,9 +62,9 @@ async def one(h, b, temp):
             container=name,
             prompt="Offline interaction test. Return DONE.",
             cwd="/workspace",
-            timeout=100,
+            timeout=300,
             max_tokens=10240,
-            max_turns=4,
+            max_turns=300,
             context_length=65536,
         )
         endpoint = dict(url=f"http://127.0.0.1:{b.port}/v1", token=b.token)
@@ -99,15 +101,28 @@ async def one(h, b, temp):
                 msg.update(
                     content="", tool_calls=[call("exec_command", {"cmd": "/tmp/elt-submit"}, "call_2")]
                 )
+            if policy:
+                if h == "codex-cli" and count > 1:
+                    assert policy.confirm_cli(p, count - 1)
+                else:
+                    if h in ADDED:
+                        assert "submit" in {tool["name"] for tool in p.request.tools}
+                        msg.update(content="", tool_calls=[call("submit", {"message": "DONE"}, "end")])
+                    msg = policy.inspect(msg, msg["content"], count)
             if not p.reply.done():
-                p.reply.set_result(completion(p.request, msg, p.observation.length, 12))
+                reply = completion(p.request, msg, p.observation.length, 12)
+                if policy and policy.action == "cli_submit":
+                    policy.cli = reply
+                p.reply.set_result(reply)
         result = await job
+        if policy:
+            require_receipt(h, temp, result)
         print(
             h, "requests", count, "finished", result["finished"], result.get("exit_status"), flush=True
         )
         assert result["finished"] and count
     finally:
-        subprocess.run(["docker", "stop", "--time", "1", name], capture_output=True, timeout=20)
+        subprocess.run(["docker", "stop", "--time", "1", name], capture_output=True, timeout=120)
 
 
 async def test_summary(renderer, temp):
@@ -169,11 +184,16 @@ async def test_summary(renderer, temp):
 
 async def main():
     renderer = cached_renderer(INKLING_MINI, "tml_v0")
-    with tempfile.TemporaryDirectory() as t:
-        await test_summary(renderer, Path(t))
+    arm = os.getenv("ELT_COMPARE_ARM")
+    if arm != "original":
+        with tempfile.TemporaryDirectory() as t:
+            await test_summary(renderer, Path(t))
     failed = []
     for h in sys.argv[1:] or ["spider", *CLIENTS, "codex", "claude", "swe", "openhands"]:
         b = Bridge(renderer, max_input_tokens=55296 if os.getenv("ELT_EVAL_SUMMARY") == "off" else None)
+        if arm:
+            from comparison_policy import configure_bridge
+            b = configure_bridge(arm, h, renderer, 55296)
         await b.start()
         try:
             with tempfile.TemporaryDirectory() as d:

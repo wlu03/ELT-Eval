@@ -74,7 +74,7 @@ class NativeRepairs(TestCase):
 
     def test_limits(self):
         adjusted = ade_bench.effective_limits(Limits(), "duckdb")
-        self.assertEqual(adjusted, Limits(agent_execution=7200, test_execution=300, cleanup=301))
+        self.assertEqual(adjusted, Limits(setup=420, agent_execution=7200, test_execution=300, cleanup=301))
         longer = Limits(test_execution=700)
         self.assertEqual(ade_bench.effective_limits(longer, "duckdb").test_execution, 700)
         self.assertEqual(ade_bench.effective_limits(Limits(), "snowflake").test_execution, 30)

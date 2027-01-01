@@ -245,7 +245,10 @@ def run_spider(cfg, endpoint, output):
 def run_extra(agent, name, prompt, cwd, output, model, timeout, extra, options):
     output = output.resolve()
     output.mkdir(exist_ok=True, parents=True)
-    if os.environ.get("ELT_EVAL_SUMMARY") not in ("on","off"):
+    if os.getenv("ELT_COMPARE_ARM"):
+        from comparison_policy import validate
+        validate(os.environ["ELT_COMPARE_ARM"], os.getenv("ELT_EVAL_SUMMARY"))
+    elif os.environ.get("ELT_EVAL_SUMMARY") not in ("on","off"):
         raise ValueError("Explicit context settings required")
     answer = ""
     if cwd == "/workspace" and agent not in ("spider",):
@@ -280,7 +283,7 @@ def run_extra(agent, name, prompt, cwd, output, model, timeout, extra, options):
                     ["docker", "exec", name, "head", "-c", "4096", "/tmp/elt-eval-answer"],
                     text=True,
                     capture_output=True,
-                    timeout=10,
+                    timeout=120,
                 )
                 result["result"] = file.stdout.strip() if file.returncode == 0 else ""
             result.update(

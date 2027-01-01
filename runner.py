@@ -394,6 +394,17 @@ def container_instructions(agent, workdir, roots, protected, extra="", *, tinker
 
 def run_agent(container_name, prompt, workdir, output, model=None,
               timeout=4000, protected=(), writable_roots=None, extra_instructions=""):
+    result = _run_agent(container_name, prompt, workdir, output, model, timeout,
+                        protected, writable_roots, extra_instructions)
+    if os.environ.get("ELT_COMPARE_ARM") == "pilot2":
+        from comparison_policy import require_receipt
+        require_receipt(current_agent(), output, result)
+        write_json(Path(output) / "agent.json", result)
+    return result
+
+
+def _run_agent(container_name, prompt, workdir, output, model, timeout,
+               protected, writable_roots, extra_instructions):
     """Use ELT's model loop/tools inside an already initialized container."""
     output = Path(output)
     roots = tuple(PurePosixPath(p) for p in (writable_roots or (workdir,)))

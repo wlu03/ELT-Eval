@@ -181,7 +181,7 @@ async def model_endpoint(model, output, *, turns, max_tokens, context_length=655
                     await child.wait()
 
 
-def _pilot_reply(request, renderer, sample, length, complete, harness, trace):
+def _pilot_reply(request, renderer, sample, length, complete, harness, trace, policy=None, turn=None):
     """Match the native Pilot 1 response policy before any client sees the reply."""
     trace.emit("model_responses", stage="sampler", tokens=list(sample.tokens),
                finish_reason=sample.stop_reason)
@@ -198,6 +198,14 @@ def _pilot_reply(request, renderer, sample, length, complete, harness, trace):
             action_args([item.model_dump() for item in message["tool_calls"]])
         except ValueError:
             return None
+    if policy:
+        from tinker_cookbook import renderers
+        visible = renderers.get_text_content(message)
+        message = policy.inspect(message, visible, turn)
+        if policy.action == "invalid":
+            return None
+        if policy.action == "continue":
+            return {"planning_continuation": visible}
     normalize_native_calls(request, message)
     try:
         return complete(request, message, length, len(sample.tokens),
@@ -207,6 +215,26 @@ def _pilot_reply(request, renderer, sample, length, complete, harness, trace):
         return None
 
 
+def correction_hint(harness, tools, truncated):
+    """Use only declared tools on the existing format retry. Never run partial syntax."""
+    if not repair_policy.enabled():
+        return ""
+    if harness == "spider":
+        from spider_actions import GUIDANCE
+        hint = " " + GUIDANCE
+        if not truncated:
+            hint += " Escape quotes and newlines in code. Example Bash arguments: " + json.dumps(
+                {"code": "printf '%s' \"hello\""}
+            )
+        return hint
+    if harness == "minimax-code" and not truncated:
+        names = {t.get("name") for t in tools}
+        if "run_code" in names and "bash" not in names:
+            return (" Use the declared run_code tool for code execution. There is no bash tool. "
+                    "Supply code as a JSON string with escaped newlines and quotes.")
+    return ""
+
+
 def _pilot_correction(request, truncated, renderer, budget, trace):
     # Verbatim feedback from ELT-Environment EltEnv._handle_format_error.
     text = (("Your previous reply hit the output limit. No tool call ran. "
@@ -214,9 +242,7 @@ def _pilot_correction(request, truncated, renderer, budget, trace):
             if truncated else
             ("Your previous response could not be parsed. No tool call ran. "
              "Send the next tool call with complete, valid JSON, including every closing brace."))
-    if repair_policy.enabled() and os.getenv("ELT_EVAL_HARNESS") == "spider":
-        from spider_actions import GUIDANCE
-        text += " " + GUIDANCE
+    text += correction_hint(os.getenv("ELT_EVAL_HARNESS"), getattr(request, "tools", ()), truncated)
     correction = dict(role="user", content=text)
     trace.begin({"correction": correction}, "format_retry", False, None)
     return replace(request, messages=[*request.messages, correction]).render(
@@ -245,15 +271,34 @@ async def _serve(config):
     temperature = config.get("temperature", 0.0)
     sampler = TinkerTokenCompleter(sampling, max_tokens=config["max_tokens"], temperature=temperature)
     off = config.get("summarization") == "off"
+    arm = os.getenv("ELT_COMPARE_ARM")
+    traced = off or bool(arm)
     budget = config["context_length"] - config["max_tokens"]
-    if off:
+    if traced:
         directory = Path(config["usage_log"]).parent / "pilot_trace"
         directory.mkdir(mode=0o700, exist_ok=False)
         os.environ["ELT_PILOT_TRACE"] = str(directory)
-    bridge = Bridge(renderer, max_input_tokens=budget if off else None)
+    policy = None
+    if arm:
+        from comparison_policy import validate, configure_bridge, FinishPolicy
+        validate(arm, config["summarization"])
+        harness = os.environ["ELT_EVAL_HARNESS"]
+        if harness == "codex-cli" and model == "moonshotai/Kimi-K2.6:peft:131072":
+            from kimi_codex import KimiCodex
+            renderer = KimiCodex(renderer)
+        bridge = configure_bridge(arm, harness, renderer, budget)
+        if arm == "pilot2":
+            policy = FinishPolicy(harness, directory.parent)
+    else:
+        bridge = Bridge(renderer, max_input_tokens=budget if traced else None)
     settings = dict(model=model, renderer=renderer_name, temperature=temperature, max_tokens=config["max_tokens"],
                     input_budget=budget, summarization=config.get("summarization"), max_turns=config["turns"],
-                    harness=os.getenv("ELT_EVAL_HARNESS"), explicit_finish=False)
+                    harness=os.getenv("ELT_EVAL_HARNESS"), explicit_finish=bool(policy))
+    if arm:
+        settings.update(comparison_arm=arm, native_compaction_allowed=arm == "original")
+        if harness == "codex-cli" and model == "moonshotai/Kimi-K2.6:peft:131072":
+            from kimi_codex import VERSION
+            settings["tool_id_adapter"] = VERSION
     if repair_policy.enabled():
         settings.update(repairs=repair_policy.VERSION, structured_spider=settings["harness"] == "spider")
     Path(config["usage_log"]).with_name("sampler_settings.json").write_text(json.dumps(settings,indent=2))
@@ -277,25 +322,30 @@ async def _serve(config):
         history=History(renderer,config["context_length"]-config["max_tokens"],summarize,ledger)
     seen = 0
     retry = None
+    planning = None
     try:
         while True:
             retrying = retry is not None
-            pending = retry if retrying else await bridge.pending.get()
-            retry = None
+            pending = retry if retrying else planning or await bridge.pending.get()
+            retry = planning = None
             if pending.reply.done():
                 continue
             try:
-                if off and bridge.failure.done():
+                if traced and bridge.failure.done():
                     raise RuntimeError(str(bridge.failure.result()))
+                if policy and policy.confirm_cli(pending, seen):
+                    pending.reply.set_result(completion(pending.request, {"role": "assistant",
+                        "content": "Submitted."}, pending.observation.length, 0))
+                    continue
                 if seen >= config["turns"]:
-                    if off:
+                    if traced:
                         trace.emit("trajectory", status="max_turns_exceeded")
                         bridge.fail("max_turns_exceeded")
                     raise RuntimeError("Tinker sample budget exhausted")
                 if history is not None:
                     pending.observation=await history.prepare(pending.request,pending.observation,seen+1)
                 if pending.observation.length + config["max_tokens"] > config["context_length"]:
-                    if off:
+                    if traced:
                         trace.emit("trajectory",status="context_length_exceeded")
                         bridge.fail("context_length_exceeded")
                     raise RuntimeError("Rendered prompt exceeds the configured context window")
@@ -306,9 +356,27 @@ async def _serve(config):
                         log.write(json.dumps({"kind":"agent","turn":seen,"input_tokens": pending.observation.length,
                                               "output_tokens": len(sample.tokens),
                                               "stop_reason": sample.stop_reason}) + "\n")
-                if off:
+                if traced:
                     result = _pilot_reply(pending.request, renderer, sample, pending.observation.length,
-                                          completion, settings["harness"], trace)
+                                          completion, settings["harness"], trace, policy, seen)
+                    if result is not None and "planning_continuation" in result:
+                        from elt_environment import explicit_finish
+                        text = result["planning_continuation"]
+                        trace.emit("trajectory", stage="planning_turn", visible_chars=len(text),
+                                   sampled_turn=seen, action_executed=False)
+                        if seen >= config["turns"]:
+                            trace.emit("trajectory", status="max_turns_exceeded")
+                            bridge.fail("max_turns_exceeded")
+                            raise RuntimeError("max_turns_exceeded")
+                        request = explicit_finish.continuation(pending.request, text)
+                        trace.begin({"messages": request.messages, "tools": request.tools,
+                                     "source": "in-process continuation"}, "reasoning_continuation", False, None)
+                        pending.request = request
+                        pending.observation = request.render(renderer, max_input_tokens=budget)
+                        planning = pending
+                        continue
+                    if policy and policy.action == "cli_submit" and result is not None:
+                        policy.cli = result
                     if result is None:
                         truncated = sample.stop_reason == "length"
                         if not retrying and seen < config["turns"] and not pending.reply.done():

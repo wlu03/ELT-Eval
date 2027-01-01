@@ -174,3 +174,25 @@ def lifecycle_warnings(path):
     except OSError:
         warnings.append("unreadable_lifecycle_log")
     return warnings
+
+
+def pool_memory(cgroup):
+    """Avoid treating cold filesystem cache as an active Docker allocation."""
+    unit = 2**30
+    used = int((cgroup / "memory.current").read_text())
+    stats = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines())
+    dirty = sum(int(stats.get(k, 0)) for k in ("file_dirty", "file_writeback", "file_mapped"))
+    cold = max(0, min(used, int(stats.get("inactive_file", 0))) - dirty)
+    # Count half the cache against the admission budget even if the kernel can
+    # reclaim it all. Keep the cgroup hard cap and react to real memory stalls.
+    pressure = 0.0
+    for line in (cgroup / "memory.pressure").read_text().splitlines():
+        if line.startswith("full "):
+            pressure = float(dict(kv.split("=") for kv in line.split()[1:])["avg10"])
+    return dict(pool_gib=round(used/unit, 2), pool_cold_gib=round(cold/unit, 2),
+                admission_gib=round((used - cold / 2)/unit, 2), memory_full_10=pressure)
+
+
+def memory_limited(health):
+    return (health["available_gib"] < 30 or health["admission_gib"] > 80
+            or health["memory_full_10"] >= 1.0)
