@@ -10,11 +10,19 @@ import sys
 from contextlib import closing, nullcontext, suppress
 from pathlib import Path
 
+import repair_policy
 import swe_tools
 from tinker_backend import environment_root, model_endpoint, model_usage
 
 # Only replace the exact attempt-zero writer shipped in our native SWE checkout.
 NATIVE_SAVE_SHA256 = "cc4f7154d958001c92c6f1fa9464f4bd897d04d34fc20c88b4b51b9af1ecce87"
+
+
+def transport_wait(native, minimum):
+    """Allow Docker attach and prompt recovery to finish under shared host load."""
+    if native is None or not repair_policy.enabled():
+        return native
+    return max(native, minimum)
 
 
 def _checkpoint_writer(agent):
@@ -121,14 +129,20 @@ def _worker(spec):
             raise BashIncorrectSyntaxError(stderr, extra_info={"bash_stdout": stdout, "bash_stderr": stderr})
 
     class ContainerSession(local.BashSession):
+        async def interrupt(self, action):
+            # Keep the command timeout. Wait for the interrupted shell to acknowledge Ctrl-C.
+            wait = transport_wait(action.timeout, repair_policy.SWE_MIN_INTERRUPT_SECONDS)
+            return await super().interrupt(action.model_copy(update={"timeout": wait}))
+
         async def start(self):
+            wait = transport_wait(self.request.startup_timeout, repair_policy.SWE_MIN_STARTUP_SECONDS)
             self._shell = pexpect.spawn(
                 "docker", ["exec", "-it", "-w", workdir, container, "bash", "-c",
                            f"stty -echo && exec env TERM=dumb PS1={shlex.quote(self._ps1)} "
                            "bash --noprofile --norc -i"],
                 encoding="utf-8", codec_errors="backslashreplace", echo=False,
             )
-            self.shell.expect_exact(self._ps1, timeout=self.request.startup_timeout)
+            self.shell.expect_exact(self._ps1, timeout=wait)
             # The local PTY has echo off and the prompt confirms stty has run in the task.
             self._shell.delaybeforesend = None
             commands = ["elt_eval_image_path=$PATH"]
@@ -138,7 +152,7 @@ def _worker(spec):
             commands.append('export PATH="$elt_eval_image_path:$PATH"; unset elt_eval_image_path')
             commands.extend(self._get_reset_commands())
             self.shell.sendline("; ".join(commands))
-            self.shell.expect_exact(self._ps1, timeout=self.request.startup_timeout)
+            self.shell.expect_exact(self._ps1, timeout=wait)
             return CreateBashSessionResponse(output=self.shell.before)
 
     class ContainerRuntime(local.LocalRuntime):

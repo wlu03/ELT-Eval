@@ -1,0 +1,11 @@
+difficulty elt-bench ade-bench spider2-dbt data-eng-bench
+easy restaurant airbnb003 workday002 dbt-fix-daily-revenue*
+easy world analytics_engineering002 recharge001 dbt-fix-customer-ltv*
+easy cookbook helixops_saas001 mrr002 dbt-fix-customer-churn
+medium shipping airbnb006 twilio001 dbt-consolidate
+medium university quickbooks004 greenhouse001 dbt-calculate-running-balance
+medium student_loan helixops_saas012 divvy001 dbt-fix-product-metrics
+medium twitter_organic intercom001 scd001 dbt-web-session-analytics
+hard retails helixops_saas008 superstore001 dbt-fix-customer-snapshot-and-build-dimension
+hard codebase_community airbnb012 app_reporting002 dbt-multi-warehouse-stock-rebalance
+hard linkedin helixops_saas018 f1001 dbt-hr-analytics

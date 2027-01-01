@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from spider_actions import GUIDANCE, TOOLS, action_args
+from spider_actions import GUIDANCE, TOOLS, action_args, retry_observation
 
 cfg = json.load(sys.stdin)
 structured = cfg.get("structured_actions", False)
@@ -45,6 +45,9 @@ supported = {cls.__name__: cls for cls in (Bash, CreateFile, EditFile, Terminate
 
 class SpiderAgent(PromptAgent):
     next_action = None
+
+    def predict(self, obs=None):
+        return super().predict(retry_observation(obs) if structured else obs)
 
     def parse_action(self, output):
         if self.next_action is None:

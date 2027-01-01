@@ -63,7 +63,11 @@ def effective_limits(resolved, db):
     if db == "duckdb" and repair_policy.enabled():
         seconds = max(seconds, repair_policy.ADE_MIN_TEST_SECONDS)
         # ADE wraps setup, agent execution and artifact collection in one timer.
-        resolved = replace(resolved, cleanup=submission_copy_timeout(resolved.cleanup, db) + 1)
+        resolved = replace(
+            resolved,
+            setup=max(resolved.setup, repair_policy.ADE_MIN_SETUP_SECONDS),
+            cleanup=submission_copy_timeout(resolved.cleanup, db) + 1,
+        )
     return replace(resolved, agent_execution=7200, test_execution=seconds)
 
 

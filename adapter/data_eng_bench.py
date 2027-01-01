@@ -45,12 +45,12 @@ def pause_for_copy(name):
     """Return whether the stopped writer needs to be unpaused after the copy."""
     for attempt in range(1, 4):
         try:
-            command("docker", "pause", name, timeout=60)
+            command("docker", "pause", name, timeout=180)
             return True
         except (RuntimeError, OSError) as error:
             # The daemon can complete a pause even after the CLI fails.
             state = command("docker", "inspect", "--format", "{{.State.Status}}",
-                            name, timeout=30).stdout.strip()
+                            name, timeout=120).stdout.strip()
             if state in ("paused", "exited"):
                 return state == "paused"
             # The OCI freezer has its own deadline, independent of our CLI timer.
@@ -58,6 +58,13 @@ def pause_for_copy(name):
                 raise
             worker_storage.lifecycle("pause_retry", container=name, attempt=attempt, state=state)
             time.sleep(2 ** attempt)
+
+
+def verifier_env(task_id, db):
+    """Only price elasticity uses this env override for its standalone DuckDB project."""
+    if db == "duckdb" and task_id == repair_policy.PRICE_TASK and repair_policy.enabled():
+        return {"DBT_PROJECT_DIR_DUCKDB": repair_policy.PRICE_PROJECT}
+    return {}
 
 
 def save_workspace(name, output):
@@ -69,7 +76,7 @@ def save_workspace(name, output):
     paused = False
     try:
         paused = pause_for_copy(name)
-        command("docker", "cp", f"{name}:/app", staged, timeout=300)
+        command("docker", "cp", f"{name}:/app", staged, timeout=600)
         if not staged.is_dir() or staged.is_symlink():
             raise RuntimeError("Incomplete /app copy")
         staged.rename(target)
@@ -136,7 +143,7 @@ def run(task_id, output, model, db):
                     cleanup_done = True
                 raise
         with container(snapshot or image, "/app" if snapshot else "/", limits=limits,
-                       scratch=scratch, empty_app=True) as name:
+                       env=verifier_env(task_id, db), scratch=scratch, empty_app=True) as name:
             try:
                 if not snapshot:
                     # Preserve deletions while leaving the image's tools and tests intact.

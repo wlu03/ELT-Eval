@@ -62,6 +62,9 @@ def tool_instructions():
             finish = "Record the existing DuckDB filename in /tmp/elt-eval-answer before finishing."
         else:
             finish += " Use the exact filename, without Markdown, explanation or any other text."
+    if os.getenv("ELT_COMPARE_ARM") == "pilot2" and agent in ("codex", "claude", "openhands"):
+        action = "finish" if agent == "openhands" else "submit"
+        finish = f"Pass only the existing DuckDB filename in the message argument to {action}."
     return (f"Use actual tool calls for the Spider actions. {tools[agent]} "
             f"Use Python's duckdb library for LOCAL_DB_SQL. {finish} "
             "All native task requirements and restrictions remain in force.")

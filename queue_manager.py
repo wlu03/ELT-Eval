@@ -3,7 +3,7 @@
 import fcntl, json, os, shutil, sqlite3, subprocess, sys, time
 from pathlib import Path
 import evaluation_queue as queue
-from worker_storage import prepare_storage
+from worker_storage import prepare_storage, pool_memory, memory_limited
 
 os.umask(0o077)
 if not queue.PILOT1:
@@ -59,12 +59,11 @@ def health():
         int(next(l.split()[1] for l in open("/proc/meminfo") if l.startswith("MemAvailable:"))) / 2**20
     )
     io = float(Path("/proc/pressure/io").read_text().splitlines()[1].split()[2].split("=")[1])
-    used = int((cg / "memory.current").read_text()) / G
     return dict(
         root_gib=disk[0],
         data_gib=disk[1],
         available_gib=round(free, 2),
-        pool_gib=round(used, 2),
+        **pool_memory(cg),
         io_full_60=io,
     )
 
@@ -121,10 +120,12 @@ while True:
         reason = "system_disk"
     elif resource["data_gib"] < max(35, 10 + len(active) * 3):
         reason = "data_disk"
-    elif resource["available_gib"] < 30 or resource["pool_gib"] > 80:
+    elif memory_limited(resource):
         reason = "memory"
     elif resource["io_full_60"] >= 30:
         reason = "io_pressure"
+    elif warm >= 3 and resource["io_full_60"] >= 18:
+        reason = "startup_io"
     elif nxt is None:
         reason = "no_eligible_jobs"
     elif max(len(procs), len(active)) >= cap:

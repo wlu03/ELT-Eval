@@ -44,3 +44,12 @@ def action_args(calls):
             or not all(isinstance(v, str) and "\x00" not in v for v in args.values())):
         raise ValueError("Invalid Spider arguments")
     return name, args
+
+
+def retry_observation(obs):
+    """Give a concrete quoting example on the native parser's existing retry."""
+    if obs != "Failed to parse action from response, make sure you provide a valid action.":
+        return obs
+    return (obs + " Use a structured function call instead of a text Action. "
+            "For example, call Bash with the following JSON arguments: "
+            + json.dumps({"code": "printf '%s' \"hello\""}))
